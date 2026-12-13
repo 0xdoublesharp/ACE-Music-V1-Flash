@@ -34,7 +34,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI0QURFQzMwMkYzQkRBN0UKUldSKzJqc3ZNT3l0SkRIbXVWZkdJZEJhVmpVRUUxQllQek5lNUMrNGduam9xbjBleHVqYlREaDIK",
-      "endpoints": ["https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/0xdoublesharp/ACE-Music-V1-Flash/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
   }

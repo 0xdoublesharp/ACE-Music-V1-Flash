@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install ACE Music V1 Flash from a terminal.
 #
-#   curl -fsSL https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/0xdoublesharp/ACE-Music-V1-Flash/releases/latest/download/install.sh | sh
 #
 # With no arguments this does what the desktop client does on first start: it downloads the
 # `acemusic` program for this computer from the latest release, checks it against the
@@ -15,7 +15,7 @@
 # manages and the models folder; PATH and shell startup files are left alone.
 set -eu
 
-REPOSITORY=ACE-Music/ACE-Music-V1-Flash
+REPOSITORY=0xdoublesharp/ACE-Music-V1-Flash
 
 usage() {
     echo 'Usage: sh install.sh [--prefix DIR]                  program, environment and models'

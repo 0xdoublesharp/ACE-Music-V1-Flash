@@ -1,6 +1,6 @@
 # Install ACE Music V1 Flash on Windows from a terminal.
 #
-#   irm https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/0xdoublesharp/ACE-Music-V1-Flash/releases/latest/download/install.ps1 | iex
 #
 # Run that way this does what the desktop client does on first start: it downloads
 # acemusic.exe from the latest release, checks it against the published checksum, prepares
@@ -26,7 +26,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$Repository = "ACE-Music/ACE-Music-V1-Flash"
+$Repository = "0xdoublesharp/ACE-Music-V1-Flash"
 
 if ($Help) {
     "Usage: install.ps1 [-Prefix DIR]                      program, environment and models"
