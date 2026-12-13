@@ -35,6 +35,15 @@ class Streams(unittest.TestCase):
         for name, value in UTF8_ENVIRONMENT.items():
             self.assertEqual(environment[name], value)
 
+    def test_the_child_environment_drops_tls_key_logging(self):
+        # A relative key-log path left by a launcher would be opened in the worker's
+        # working directory when vLLM's aiohttp builds an SSL context.
+        environment = child_environment({"PATH": "/bin", "SSLKEYLOGFILE": "virtual_file.log"})
+        self.assertNotIn("SSLKEYLOGFILE", environment)
+        self.assertEqual(environment["PATH"], "/bin")
+        with patch.dict(os.environ, {"SSLKEYLOGFILE": "virtual_file.log"}):
+            self.assertNotIn("SSLKEYLOGFILE", child_environment())
+
 
 class WorkerEncoding(unittest.TestCase):
     """A plan holding any script reaches the coordinator through the worker's pipe."""

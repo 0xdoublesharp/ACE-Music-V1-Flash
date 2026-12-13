@@ -16,10 +16,18 @@ import sys
 # read the variable instead of asking the stream.
 UTF8_ENVIRONMENT = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
+# Variables a model process must not inherit. ``SSLKEYLOGFILE`` makes every
+# ``ssl.create_default_context()`` open the named file for writing; a relative value
+# resolves against the worker's working directory, and when that file cannot be opened
+# the language model worker died as soon as vLLM imported aiohttp.
+DROPPED_ENVIRONMENT = ("SSLKEYLOGFILE",)
+
 
 def child_environment(environment=None):
-    """``environment`` (default: this process's) with UTF-8 mode added."""
-    return {**(os.environ if environment is None else environment), **UTF8_ENVIRONMENT}
+    """``environment`` (default: this process's) with UTF-8 mode added and TLS key logging removed."""
+    inherited = os.environ if environment is None else environment
+    child = {name: value for name, value in inherited.items() if name not in DROPPED_ENVIRONMENT}
+    return {**child, **UTF8_ENVIRONMENT}
 
 
 def utf8_streams(*streams):
