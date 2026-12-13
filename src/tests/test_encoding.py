@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from acemusic.host.encoding import UTF8_ENVIRONMENT, child_environment, utf8_streams
+from acemusic.host.tools import tool_path
 from acemusic.process import Worker
 
 
@@ -41,7 +42,7 @@ class Streams(unittest.TestCase):
         # working directory when vLLM's aiohttp builds an SSL context.
         environment = child_environment({"PATH": "/bin", "SSLKEYLOGFILE": "virtual_file.log"})
         self.assertNotIn("SSLKEYLOGFILE", environment)
-        self.assertEqual(environment["PATH"], "/bin")
+        self.assertEqual(environment["PATH"], tool_path("/bin"))
         with patch.dict(os.environ, {"SSLKEYLOGFILE": "virtual_file.log"}):
             self.assertNotIn("SSLKEYLOGFILE", child_environment())
 

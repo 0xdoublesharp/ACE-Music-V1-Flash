@@ -336,6 +336,8 @@ class Compatibility(unittest.TestCase):
         self.compare(["examples", "--language", "ja"])
 
     def test_library_pagination_and_details(self):
+        # The recorded table renders local timestamps in UTC+8. Pin only the child CLI.
+        self.env["TZ"] = "Asia/Shanghai"
         for limit in ("0", "1", "20"):
             self.compare(["list", "--limit", limit, "--json"])
         self.compare(["list"])
