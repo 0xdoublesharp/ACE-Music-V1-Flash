@@ -73,11 +73,13 @@ class AceMusicFlashAudioDecoder:
         _load_folded(self.model, assets / "weights.safetensors")
         self.window = torch.hann_window(config.get("fft_size", 4096)).to(self.device)
         self.model.requires_grad_(False).eval()
-        # The network runs in float16 on CUDA (and Moore Threads' MUSA) by default: about
-        # 2.5 times faster with half the weights and activations, 54 dB from the float32
-        # output on a test window. ACEMUSIC_DECODER_HALF=0 keeps it in float32. The
-        # inverse STFT stays float32.
-        self.half = is_gpu_type(self.device.type) and os.environ.get("ACEMUSIC_DECODER_HALF", "1") == "1"
+        # The network runs in float16 on CUDA (and Moore Threads' MUSA) and on Intel GPUs by
+        # default. On CUDA that is about 2.5 times faster with half the weights and activations,
+        # 54 dB from the float32 output on a test window; on an Intel Arc iGPU a 30 s song
+        # decoded in 35 s instead of 51 s, 55 dB from the float32 output.
+        # ACEMUSIC_DECODER_HALF=0 keeps it in float32. The inverse STFT stays float32.
+        gpu = is_gpu_type(self.device.type) or self.device.type == "xpu"
+        self.half = gpu and os.environ.get("ACEMUSIC_DECODER_HALF", "1") == "1"
         # Convert before the upload: converting on the GPU holds the float32 weights there
         # too, which put an 8 GB card over the low-VRAM cap of 3.5 GiB while it loaded.
         if self.half:
