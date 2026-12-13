@@ -187,6 +187,7 @@ pub fn prepare_for_launch(progress: impl FnMut(&str)) -> Result<Option<PathBuf>>
 
 /// Do not inherit Python import overrides from a caller's shell or notebook.
 pub fn isolate(command: &mut Command) {
+    host_environment(command);
     for key in ["PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"] {
         command.env_remove(key);
     }
@@ -202,14 +203,76 @@ fn managed_python(command: &mut Command) {
 }
 
 /// Child console windows are not useful inside a desktop setup screen on Windows.
+/// Children also get the system's environment rather than the AppImage's.
 pub fn quiet_console(command: &mut Command) {
+    host_environment(command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    #[cfg(not(windows))]
-    let _ = command;
+}
+
+/// Variables the AppImage runtime sets to describe itself.
+const APPIMAGE_VARIABLES: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
+
+/// Start a system program with the system's environment when this program runs from an
+/// AppImage.
+///
+/// The AppImage's start script points `LD_LIBRARY_PATH`, `PATH`, `XDG_DATA_DIRS`, the GTK,
+/// GIO and GStreamer module paths and similar variables into its mounted folder, so the
+/// bundled libraries are found first. Programs started from here (uv, its installer's curl,
+/// Python, the service and its workers) would load those libraries instead of their own and
+/// fail, for example curl with an older bundled libnghttp2. Every entry inside the mount is
+/// dropped; what the variables held before stays.
+pub fn host_environment(command: &mut Command) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Some(appdir) = env::var("APPDIR").ok().filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    let variables = env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)));
+    for (key, value) in outside_appimage(&appdir, variables) {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
+
+/// The changes `host_environment` makes: a new value, or `None` to remove the variable.
+fn outside_appimage(
+    appdir: &str,
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, Option<String>)> {
+    let appdir = appdir.trim_end_matches('/');
+    if appdir.is_empty() {
+        return Vec::new();
+    }
+    let inside = |entry: &str| {
+        entry
+            .strip_prefix(appdir)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let mut changes = Vec::new();
+    for (key, value) in variables {
+        if APPIMAGE_VARIABLES.contains(&key.as_str()) {
+            changes.push((key, None));
+            continue;
+        }
+        if !value.split(':').any(inside) {
+            continue;
+        }
+        // An empty entry is one the start script made when the variable was unset before.
+        let kept: Vec<&str> = value
+            .split(':')
+            .filter(|entry| !entry.is_empty() && !inside(entry))
+            .collect();
+        changes.push((key, Some(kept.join(":")).filter(|value| !value.is_empty())));
+    }
+    changes
 }
 
 /// Stream both pipes while the child runs, so dependency downloads cannot deadlock
@@ -676,6 +739,81 @@ fn validate_python(python: &Path, directory: &Path, extras: &[&str]) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn changes(appdir: &str, variables: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+        outside_appimage(
+            appdir,
+            variables
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string())),
+        )
+    }
+
+    #[test]
+    fn children_of_an_appimage_get_the_system_environment() {
+        let appdir = "/tmp/.mount_ACE_Mu1x2y3/";
+        let found = changes(
+            appdir,
+            &[
+                ("LD_LIBRARY_PATH", "/tmp/.mount_ACE_Mu1x2y3/usr/lib:"),
+                (
+                    "PATH",
+                    "/tmp/.mount_ACE_Mu1x2y3/usr/bin:/usr/local/bin:/usr/bin",
+                ),
+                (
+                    "XDG_DATA_DIRS",
+                    "/tmp/.mount_ACE_Mu1x2y3/usr/share:/usr/share::/usr/local/share",
+                ),
+                (
+                    "GDK_PIXBUF_MODULE_FILE",
+                    "/tmp/.mount_ACE_Mu1x2y3/usr/lib/gdk-pixbuf/loaders.cache",
+                ),
+                ("GST_PLUGIN_SYSTEM_PATH", "/tmp/.mount_ACE_Mu1x2y3"),
+                ("APPDIR", "/tmp/.mount_ACE_Mu1x2y3"),
+                ("APPIMAGE", "/home/user/ACE Music.AppImage"),
+                ("ARGV0", "./ACE Music.AppImage"),
+                ("OWD", "/home/user"),
+                // Untouched: nothing inside the mount, or only a name that starts alike.
+                ("HOME", "/home/user"),
+                ("OTHER", "/tmp/.mount_ACE_Mu1x2y3-other/lib"),
+                ("GDK_BACKEND", "x11"),
+            ],
+        );
+        let expected = [
+            ("LD_LIBRARY_PATH", None),
+            ("PATH", Some("/usr/local/bin:/usr/bin")),
+            ("XDG_DATA_DIRS", Some("/usr/share:/usr/local/share")),
+            ("GDK_PIXBUF_MODULE_FILE", None),
+            ("GST_PLUGIN_SYSTEM_PATH", None),
+            ("APPDIR", None),
+            ("APPIMAGE", None),
+            ("ARGV0", None),
+            ("OWD", None),
+        ]
+        .map(|(key, value)| (key.to_string(), value.map(str::to_string)));
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn the_original_library_path_stays_for_children() {
+        let found = changes(
+            "/tmp/.mount_x",
+            &[("LD_LIBRARY_PATH", "/tmp/.mount_x/usr/lib:/opt/cuda/lib64")],
+        );
+        assert_eq!(
+            found,
+            [(
+                "LD_LIBRARY_PATH".to_string(),
+                Some("/opt/cuda/lib64".to_string())
+            )]
+        );
+    }
+
+    #[test]
+    fn nothing_changes_without_a_mount_folder() {
+        assert!(changes("", &[("PATH", "/usr/bin")]).is_empty());
+        assert!(changes("/", &[("PATH", "/usr/bin")]).is_empty());
+    }
 
     #[test]
     fn a_uv_older_than_the_lock_file_needs_is_not_used() {

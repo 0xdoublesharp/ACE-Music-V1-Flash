@@ -483,6 +483,7 @@ impl Service {
             .append(true)
             .open(&log)?;
         let mut command = Command::new(env::current_exe()?);
+        acemusic::runtime::host_environment(&mut command);
         if let Some(python) = python {
             acemusic::runtime::isolate(&mut command);
             command.env("ACEMUSIC_PYTHON", python);
