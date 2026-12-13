@@ -1,13 +1,15 @@
 //! HTTP compatibility adapter. Blocking storage/model work never blocks Tokio's IO threads.
 use super::{
-    App, new_id, saved_settings, valid_id,
+    App, new_id,
+    projects::Output,
+    saved_settings, valid_id,
     web_files::{page_version, static_file},
     write_settings,
 };
 use anyhow::{Context, Result, bail};
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     extract::{Request, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -25,7 +27,8 @@ use tokio_util::io::ReaderStream;
 pub(super) struct Reply {
     pub(super) status: u16,
     pub(super) media: String,
-    pub(super) body: Vec<u8>,
+    pub(super) body: Bytes,
+    pub(super) headers: HeaderMap,
     pub(super) file: Option<PathBuf>,
     pub(super) remove: bool,
     pub(super) download: Option<String>,
@@ -54,9 +57,10 @@ impl Reply {
         Self {
             status,
             media: "text/html;charset=utf-8".into(),
-            body: body.into_bytes(),
+            body: body.into(),
             file: None,
             remove: false,
+            headers: HeaderMap::new(),
             download: None,
         }
     }
@@ -65,9 +69,10 @@ impl Reply {
         Ok(Self {
             status: 200,
             media: "application/json; charset=utf-8".into(),
-            body: serde_json::to_vec(&value)?,
+            body: serde_json::to_vec(&value)?.into(),
             file: None,
             remove: false,
+            headers: HeaderMap::new(),
             download: None,
         })
     }
@@ -75,9 +80,10 @@ impl Reply {
         Self {
             status: 200,
             media: media.into(),
-            body: vec![],
+            body: Bytes::new(),
             file: Some(path),
             remove,
+            headers: HeaderMap::new(),
             download: None,
         }
     }
@@ -112,6 +118,10 @@ impl Reply {
         if let Some(download) = &self.download {
             response = response.header("Content-Disposition", download);
         }
+        response
+            .headers_mut()
+            .unwrap()
+            .extend(std::mem::take(&mut self.headers));
         response.body(body).unwrap()
     }
 }
@@ -289,9 +299,10 @@ fn dispatch(
         return Ok(Reply {
             status: 200,
             media: media.into(),
-            body: bytes.to_vec(),
+            body: Bytes::from_static(bytes),
             file: None,
             remove: false,
+            headers: HeaderMap::new(),
             download: None,
         });
     }
@@ -370,7 +381,8 @@ fn dispatch(
             return Ok(Reply {
                 status: 200,
                 media: "text/markdown; charset=utf-8".into(),
-                body: crate::profile_report::markdown(&report).into_bytes(),
+                body: crate::profile_report::markdown(&report).into(),
+                headers: HeaderMap::new(),
                 file: None,
                 remove: false,
                 download: Some(format!(
@@ -540,7 +552,7 @@ fn dispatch(
             );
         }
         ("GET", "/api/ds/voicebox") => super::voicebox::projects()?,
-        ("GET", "/api/ds/soundtrack.wav") => {
+        ("GET", "/api/ds/soundtrack.wav" | "/api/ds/tracks.zip") => {
             let workspace = query.get("workspace").context("Choose a project")?;
             let revision = query
                 .get("revision")
@@ -549,13 +561,22 @@ fn dispatch(
             return super::projects::render(
                 app,
                 workspace,
-                &json!({"revision":revision,"cue":query.get("cue")}),
-                false,
+                &json!({"revision":revision,"cue":query.get("cue"),"stem":query.get("stem")}),
+                if path.ends_with(".zip") {
+                    Output::Bundle
+                } else {
+                    Output::Wav
+                },
             );
         }
         ("POST", "/api/ds/render" | "/api/ds/send") => {
             let workspace = query.get("workspace").context("Choose a project")?;
-            return super::projects::render(app, workspace, &data, path == "/api/ds/send");
+            let output = if path == "/api/ds/send" {
+                Output::Voicebox
+            } else {
+                Output::Wav
+            };
+            return super::projects::render(app, workspace, &data, output);
         }
         ("GET", "/api/sessions") => app.history(&query)?,
         ("POST", "/api/sessions") => app.create(data)?,

@@ -37,7 +37,8 @@ test('edits made during a write keep their own snapshot and follow the returned 
 
 test('new cues follow the latest end to the millisecond and leave room for narration', () => {
   const song = newCue(project(), 'a', 'Opening');
-  assert.deepEqual(song, {id:'a', name:'Opening', brief:'', song:'', start:0, length:30, fade:1, level:0});
+  assert.deepEqual(song, {id:'a', name:'Opening', brief:'', song:'', start:0, length:30, fade:1, level:0,
+    track:'music', offset:0, pan:0, muted:false});
   for (const kind of ['audiobook', 'video', 'podcast']) {
     const cues = [{start:33.111, length:4.222}, {start:34, length:1}, song];
     const next = newCue(project({kind, cues}), 'b', 'Transition');
@@ -56,17 +57,37 @@ class Element extends EventTarget {
   setAttribute(key, value) { this[key] = value; }
   querySelector() { return new Element(); }
   select() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose(); }
+  async play() { this.playing = true; }
+  pause() { this.playing = false; }
+  removeAttribute(key) { delete this[key]; }
+  input(value, valid = true) {
+    this.value = String(value);
+    this.valueAsNumber = Number(value);
+    this.validity = {valid};
+    this.oninput();
+  }
+  change(value) {
+    if (typeof value === 'boolean') this.checked = value;
+    else this.value = value;
+    return this.onchange();
+  }
 }
 
 // Exercise the actual form listeners and project picker with delayed JSON responses.
-function page(t, {read = () => project(), write, song} = {}) {
-  const elements = new Map(), reads = [], writes = [];
+function page(t, {read = () => project(), write, song, history, render} = {}) {
+  const elements = new Map(), reads = [], writes = [], renders = [], downloads = [];
   function $(id) {
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
   }
   globalThis.window = new EventTarget();
-  globalThis.document = Object.assign(new EventTarget(), {querySelectorAll:() => [], createElement:() => new Element()});
+  globalThis.document = Object.assign(new EventTarget(), {querySelectorAll:() => [], createElement(type) {
+    const node = new Element();
+    if (type === 'a') node.click = () => downloads.push(node);
+    return node;
+  }});
   globalThis.Option = Element;
   t.after(() => { delete globalThis.window; delete globalThis.document; delete globalThis.Option; });
   $('form').elements = {namedItem:$};
@@ -76,8 +97,16 @@ function page(t, {read = () => project(), write, song} = {}) {
   const workspaces = ['default', 'book', 'video'].map(id => ({id, name:id.toUpperCase()}));
   const projects = setupProjects({
     $, label:key => key, library:() => ({workspaces}), workspaceName:w => w.name,
-    changeWorkspace:id => projects.open(id), refreshWriter() {}, active:() => song,
+    changeWorkspace:id => projects.open(id), refreshWriter() {}, active:() => song, stopAudio() {},
     async api(path, data) {
+      if (path.startsWith('/api/sessions?')) {
+        const params = new URLSearchParams(path.split('?')[1]);
+        return {json:() => history?.(params.get('workspace'), +params.get('offset')) ?? {sessions:[]}};
+      }
+      if (path.startsWith('/api/ds/render?')) {
+        renders.push(data);
+        return render(data);
+      }
       if (song && path === '/api/sessions/' + song.id) return {json:async () => song};
       assert.ok(path.startsWith('/api/ds/project?workspace='));
       const id = path.split('=')[1];
@@ -90,7 +119,7 @@ function page(t, {read = () => project(), write, song} = {}) {
       return {json:async () => ({revision:data.revision + 1})};
     },
   });
-  return {$, projects, reads, writes};
+  return {$, projects, reads, writes, renders, downloads};
 }
 
 test('switching saves composer and writer fields, clears the key and restores defaults for blank drafts', async t => {
@@ -193,7 +222,7 @@ test('attaching a short take trims the cue and fade, then the timeline can resel
   assert.equal($('ds-export').disabled, false);
   $('ds-add').onclick();
   assert.equal($('ds-export').disabled, true);
-  $('ds-timeline').children[0].onclick();
+  $('ds-timeline').children[1].children[0].onclick();
   assert.equal($('ds-list').children[0]['aria-current'], 'true');
   await projects.flush();
   const {selected, cues} = writes[0].data;
@@ -219,4 +248,145 @@ test('reselecting the current project preserves edits and private fields never b
   assert.deepEqual(reads, ['book']);
   assert.equal(writes[0].data.draft.caption, 'Piano and cello');
   assert.equal($('caption').value, 'Piano and cello');
+});
+
+test('mixer changes are grouped by gesture and undo keeps the latest composer draft and revision', async t => {
+  const {$, projects, writes} = page(t);
+  await projects.open('book');
+  assert.equal($('ds-protect').checked, true);
+  $('ds-music-range').input(-5);
+  $('ds-music-range').input(-9.7);
+  assert.equal(+$('ds-music').value, -9.7);
+  await projects.flush();
+  $('caption').value = 'Keep in the draft';
+  projects.capture();
+  $('ds-undo').onclick();
+  assert.equal(+$('ds-music-range').value, 0);
+  assert.equal($('ds-undo').disabled, true);
+  $('ds-redo').onclick();
+  $('ds-protect').change(false);
+  $('ds-duck').input(12);
+  $('ds-duck').input(25, false);
+  $('ds-duck').onblur();
+  assert.equal(+$('ds-duck-range').value, 12);
+  await projects.flush();
+  const saved = writes[1].data;
+  assert.equal(saved.revision, 1);
+  assert.equal(saved.draft.caption, 'Keep in the draft');
+  assert.deepEqual(saved.mix, {music:-9.7, voice:0, sfx:0, master:0, duck:12, protect:false});
+  await projects.open('video');
+  assert.equal($('ds-undo').disabled, true);
+  assert.equal(+$('ds-music').value, 0);
+});
+
+test('the picker pages through this workspace and trims length and fade from the source offset', async t => {
+  const calls = [];
+  const {$, projects, writes} = page(t, {history(workspace, offset) {
+    calls.push([workspace, offset]);
+    if (!offset) return {sessions:[
+      {id:'a', status:'complete', seconds:0}, {id:'b', status:'running', seconds:2},
+      {id:'c', status:'complete', seconds:4, workspace:'video'},
+    ], more:true};
+    return {sessions:[{id:'d', status:'stopped', title:'Chime', seconds:2.5019}], more:false};
+  }});
+  await projects.open('book');
+  await $('ds-open').onclick();
+  $('ds-first').onclick();
+  assert.equal($('ds-takes').disabled, true);
+  await $('ds-more').onclick();
+  assert.deepEqual(calls, [['book',0], ['book',3]]);
+  assert.deepEqual($('ds-takes').children.map(option => option.value), ['', 'd']);
+  $('ds-takes').change('d');
+  $('ds-offset').input(1.5);
+  $('ds-track').change('voice');
+  $('ds-pan').input(-0.4);
+  assert.equal($('ds-connect').disabled, true);
+  assert.equal($('ds-timeline').children[3].children.length, 1);
+  await projects.flush();
+  const cue = writes[0].data.cues[0];
+  assert.equal(cue.offset, 1.5);
+  assert.equal(cue.length, 1.001);
+  assert.equal(cue.fade, 0.5005);
+  assert.equal(cue.pan, -0.4);
+  assert.equal(cue.track, 'voice');
+});
+
+test('stems need all audible sources, and muted cues can be auditioned but never sent', async t => {
+  const song = {id:'take', status:'complete', readySeconds:60, song:{workspace:'book', title:'Cue'}};
+  const {$, projects} = page(t, {song});
+  await projects.open('book');
+  $('ds-first').onclick();
+  $('ds-use').onclick();
+  $('ds-stem').change('music');
+  $('ds-add').onclick();
+  $('ds-track').change('voice');
+  assert.equal($('ds-export').disabled, true);
+  assert.equal($('ds-bundle').disabled, true);
+  $('ds-mute').change(true);
+  assert.equal($('ds-export').disabled, false);
+  $('ds-stem').change('voice');
+  assert.equal($('ds-export').disabled, true);
+  assert.equal($('ds-bundle').disabled, false);
+  $('ds-use').onclick();
+  $('ds-target').change('target');
+  $('ds-track').change('music');
+  assert.equal($('ds-play').disabled, false);
+  assert.equal($('ds-send').disabled, true);
+  $('ds-mute').change(false);
+  assert.equal($('ds-send').disabled, false);
+  $('ds-start').input(0);
+  const overlapping = $('ds-timeline').children[1].children;
+  assert.notEqual(overlapping[0].style.top, overlapping[1].style.top);
+  await projects.flush();
+});
+
+test('preview and export share the saved mix, ZIP excludes stem filters, and edits clear peak readings', async t => {
+  const song = {id:'take', status:'complete', readySeconds:30, song:{workspace:'book', title:'Cue'}};
+  const {$, projects, downloads, renders} = page(t, {song, render:({stem}) => new Response('wav', {
+    headers:{'X-DS-Peak-Db':stem ? '-1' : 'silent', 'X-DS-Reduction-Db':'2.45', 'X-DS-Clipped':'17'},
+  })});
+  await projects.open('book');
+  await $('ds-open').onclick();
+  $('ds-first').onclick();
+  $('ds-track').change('sfx');
+  $('ds-use').onclick();
+  await $('ds-preview-mix').onclick();
+  assert.equal($('ds-audio').playing, true);
+  assert.match($('ds-meter').textContent, /silence/);
+  $('ds-stem').change('sfx');
+  assert.equal($('ds-audition').hidden, true);
+  await $('ds-preview-mix').onclick();
+  assert.deepEqual(renders, [{revision:1, cue:'', stem:''}, {revision:1, cue:'', stem:'sfx'}]);
+  assert.match($('ds-meter').textContent, /peak -1.0 dBFS · reduction 2.5 dB · overload 17/);
+  assert.equal($('ds-meter').dataset.alert, 'true');
+  await $('ds-export').onclick();
+  await $('ds-bundle').onclick();
+  assert.equal(downloads[0].href, '/api/ds/soundtrack.wav?workspace=book&revision=1&cue=&stem=sfx');
+  assert.equal(downloads[1].href, '/api/ds/tracks.zip?workspace=book&revision=1');
+  assert.equal(downloads[1].download, 'BOOK.zip');
+  $('ds-master').input(-5);
+  assert.equal($('ds-audio').playing, false);
+  assert.equal($('ds-meter').textContent, '');
+  await projects.flush();
+});
+
+test('closing and reopening Projects cannot start a delayed audition', async t => {
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  const song = {id:'take', status:'complete', readySeconds:30, song:{workspace:'book', title:'Opening'}};
+  const {$, projects} = page(t, {song, render() { started.resolve(); return pending.promise; }});
+  await projects.open('book');
+  await $('ds-open').onclick();
+  $('ds-first').onclick();
+  $('ds-use').onclick();
+  $('ds-start').input(1800);
+  assert.equal($('ds-preview-mix').disabled, true);
+  assert.equal($('ds-download').disabled, false);
+  const audition = $('ds-play').onclick();
+  await started.promise;
+  $('ds-close').onclick();
+  await $('ds-open').onclick();
+  pending.resolve(new Response('late audio'));
+  await audition;
+  assert.equal($('ds-audio').src, undefined);
+  assert.equal($('ds-play').disabled, false);
 });

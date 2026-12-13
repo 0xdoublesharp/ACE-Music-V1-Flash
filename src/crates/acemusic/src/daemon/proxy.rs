@@ -36,9 +36,10 @@ async fn proxy_request(upstream: u16, request: Request) -> Response {
         return Reply {
             status: 200,
             media: media.into(),
-            body: bytes.to_vec(),
+            body: axum::body::Bytes::from_static(bytes),
             file: None,
             remove: false,
+            headers: Default::default(),
             download: None,
         }
         .response()
@@ -91,9 +92,11 @@ async fn proxy_request(upstream: u16, request: Request) -> Response {
                 .body_mut()
                 .with_config()
                 .limit(u64::MAX)
-                .read_to_vec()?,
+                .read_to_vec()?
+                .into(),
             file: None,
             remove: false,
+            headers: Default::default(),
             download: None,
         })
     })

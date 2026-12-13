@@ -199,9 +199,13 @@ impl Store {
     }
 
     pub fn get(&self, id: &str) -> Result<Job> {
+        self.job(id).cloned()
+    }
+
+    pub fn job(&self, id: &str) -> Result<&Job> {
         self.jobs
             .get(id)
-            .map(|saved| saved.job.clone())
+            .map(|saved| &saved.job)
             .with_context(|| format!("No song {id}"))
     }
 

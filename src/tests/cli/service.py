@@ -3,6 +3,7 @@
 Run after cargo build: python src/tests/cli/service.py
 """
 
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import wave
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 BINARY = ROOT / "target/debug/acemusic"
@@ -51,7 +54,7 @@ class NativeService(unittest.TestCase):
         self.start()
         self.addCleanup(self.stop)
 
-    def start(self, *launch_flags):
+    def start(self, *launch_flags, readiness="ready"):
         self.log = (self.root / "service.log").open("ab")
         self.process = subprocess.Popen(
             [
@@ -67,7 +70,7 @@ class NativeService(unittest.TestCase):
             stdout=self.log,
             stderr=self.log,
         )
-        self.wait(lambda: self.call("/api/info")["readiness"] == "ready")
+        self.wait(lambda: self.call("/api/info")["readiness"] == readiness)
 
     def stop(self):
         if self.process.poll() is None:
@@ -280,8 +283,10 @@ class NativeService(unittest.TestCase):
         project = self.call(endpoint)
         song = self.call("/api/sessions", dict(caption="Theme", workspace=workspace, duration=0.1))["id"]
         self.wait(lambda: self.call(f"/api/sessions/{song}")["status"] == "complete")
+        project["mix"].update(master=-1.5, duck=12)
         project.update(kind="video", notes="Scene 3", draft={"lyrics": "River"}, selected="scene", cues=[
-            dict(id="scene", name="Evening", start=10, length=0.1, level=-10, fade=0, brief="", song=song),
+            dict(id="scene", name="Evening", start=10, length=0.1, level=-10, fade=0, brief="", song=song,
+                 track="voice", offset=0, muted=False, pan=-0.5),
         ])
         self.assertEqual(self.call(endpoint, project), {"revision": 1})
         with self.assertRaises(urllib.error.HTTPError) as conflict:
@@ -296,6 +301,77 @@ class NativeService(unittest.TestCase):
         self.call("/api/library", dict(action="delete_workspace", id=workspace))
         self.assertFalse(sidecar.exists())
         self.assertEqual(self.call(f"/api/sessions/{song}")["song"]["workspace"], "default")
+
+    @unittest.skipUnless(os.environ.get("ACEMUSIC_TEST_PYTHON"), "needs the media dependencies")
+    def test_ds_real_pcm_preview_cache_stems_and_bundle_without_model_warmup(self):
+        self.stop()
+        self.env.update(ACEMUSIC_PYTHON=os.environ["ACEMUSIC_TEST_PYTHON"], ACEMUSIC_DEFER_MODELS="1")
+        self.start("--models", str(self.root / "empty"), readiness="cold")
+        base = f"http://127.0.0.1:{self.port}"
+        source = io.BytesIO()
+        with wave.open(source, "wb") as wav:
+            wav.setparams((2, 2, 48000, 0, "NONE", ""))
+            wav.writeframes((b"\x00\x10" * 48 + b"\x00\xf0" * 48) * 2000)
+        upload = urllib.request.Request(base + "/api/library/upload", data=source.getvalue(),
+                                        headers={"X-Filename": "tone.wav", "Content-Type": "audio/wav"})
+        with urllib.request.urlopen(upload, timeout=20) as response:
+            song = json.load(response)["id"]
+        endpoint = "/api/ds/project?workspace=default"
+        project = self.call(endpoint)
+        cue = dict(id="bed", name="Bed", track="music", start=0, length=0.9, level=-6, offset=0.1,
+                   fade=0, pan=0, muted=False, brief="", song=song)
+        project.update(cues=[cue, dict(cue, id="line", track="voice", start=0.5),
+                             dict(cue, id="muted", track="sfx", start=60, muted=True)])
+        project["mix"]["duck"] = 12
+        project.update(self.call(endpoint, project))
+
+        def export(path, extra=""):
+            url = f"{base}/api/ds/{path}?workspace=default&revision={project['revision']}{extra}"
+            with urllib.request.urlopen(url, timeout=20) as response:
+                return response.read(), response.headers
+
+        original, headers = export("soundtrack.wav")
+        self.assertEqual(headers["X-DS-Cache"], "miss")
+        self.assertLessEqual(float(headers["X-DS-Peak-Db"]), -1)
+        replay, headers = export("soundtrack.wav")
+        self.assertEqual(headers["X-DS-Cache"], "hit")
+        self.assertEqual(original, replay)
+        project["mix"]["music"] = -10
+        project.update(self.call(endpoint, project))
+        changed, headers = export("soundtrack.wav")
+        self.assertEqual(headers["X-DS-Cache"], "miss")
+        self.assertNotEqual(original, changed)
+        music, _ = export("soundtrack.wav", "&stem=music")
+        archive, headers = export("tracks.zip")
+        self.assertEqual(headers["Content-Type"], "application/zip")
+        with zipfile.ZipFile(io.BytesIO(archive)) as tracks:
+            self.assertEqual(set(tracks.namelist()), {"mix.wav", "music.wav", "voice.wav"})
+            self.assertEqual(tracks.read("mix.wav"), changed)
+            self.assertEqual(tracks.read("music.wav"), music)
+            with wave.open(io.BytesIO(tracks.read("voice.wav"))) as wav:
+                self.assertEqual(wav.getparams()[:4], (2, 3, 48000, 67200))
+        self.assertEqual(self.call("/api/info")["readiness"], "cold")
+        for extension in ("wav", "zip"):
+            self.assertFalse(list((self.root / "audio/versions").glob(f"ds-*.{extension}")))
+
+    def test_ds_mix_rejects_invalid_values_and_cross_site_edits(self):
+        endpoint = "/api/ds/project?workspace=default"
+        project = self.call(endpoint)
+        for invalid in (dict(duck=25), dict(master=20), dict(protect="off"), dict(sfx=-61)):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.call(endpoint, dict(project, mix=invalid))
+            with error.exception as response:
+                self.assertEqual(response.code, 400)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{endpoint}",
+            data=json.dumps(project).encode(),
+            headers={"Content-Type": "application/json", "Origin": "https://example.org"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=3)
+        with error.exception as response:
+            self.assertEqual(response.code, 403)
+        self.assertEqual(self.call(endpoint), project)
 
     def test_delete_song_removes_files_and_memberships_across_restart(self):
         key, other = self.call("/api/sessions", dict(caption="Take", batch=2, duration=0.1))["batch"]

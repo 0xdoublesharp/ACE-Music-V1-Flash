@@ -524,6 +524,7 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
   <dialog id="ds-project" aria-labelledby="ds-heading">
     <header><h2 id="ds-heading" data-ds="projects"></h2><span id="ds-state" role="status"></span>
       <button id="ds-retry" data-ds="retry" hidden></button><button id="ds-copy" data-ds="copy" hidden></button>
+      <button id="ds-undo" data-ds="undo" disabled></button><button id="ds-redo" data-ds="redo" disabled></button>
       <button id="ds-close" class="quiet" data-ds="close"></button>
     </header>
     <div class="ds-layout">
@@ -541,29 +542,84 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
       </aside>
       <section>
         <div id="ds-timeline" dir="ltr"></div>
+        <details class="fold" id="ds-mixer">
+          <summary data-ds="mixer"></summary>
+          <div class="ds-buses">
+            <div class="ds-bus" data-track="music">
+              <label id="ds-music-label" for="ds-music"><span data-ds="music"></span> (dB)</label>
+              <input id="ds-music-range" type="range" aria-labelledby="ds-music-label" min="-60" max="12" step="0.1">
+              <input id="ds-music" type="number" min="-60" max="12" step="0.1">
+            </div>
+            <div class="ds-bus" data-track="voice">
+              <label id="ds-voice-label" for="ds-voice"><span data-ds="voice"></span> (dB)</label>
+              <input id="ds-voice-range" type="range" aria-labelledby="ds-voice-label" min="-60" max="12" step="0.1">
+              <input id="ds-voice" type="number" min="-60" max="12" step="0.1">
+            </div>
+            <div class="ds-bus" data-track="sfx">
+              <label id="ds-sfx-label" for="ds-sfx"><span data-ds="sfx"></span> (dB)</label>
+              <input id="ds-sfx-range" type="range" aria-labelledby="ds-sfx-label" min="-60" max="12" step="0.1">
+              <input id="ds-sfx" type="number" min="-60" max="12" step="0.1">
+            </div>
+            <div class="ds-bus">
+              <label id="ds-master-label" for="ds-master"><span data-ds="master"></span> (dB)</label>
+              <input id="ds-master-range" type="range" aria-labelledby="ds-master-label" min="-60" max="12" step="0.1">
+              <input id="ds-master" type="number" min="-60" max="12" step="0.1">
+            </div>
+            <div class="ds-bus">
+              <label id="ds-duck-label" for="ds-duck" data-ds="duck"></label>
+              <input id="ds-duck-range" type="range" aria-labelledby="ds-duck-label" min="0" max="24" step="0.1">
+              <input id="ds-duck" type="number" min="0" max="24" step="0.1">
+            </div>
+            <label class="ds-check"><input id="ds-protect" type="checkbox"><span data-ds="protect"></span></label>
+          </div>
+        </details>
         <div id="ds-empty"><p data-ds="empty"></p><button id="ds-first" class="primary" data-ds="add"></button></div>
         <div id="ds-editor" hidden>
-          <label><span data-ds="name"></span><input type="text" id="ds-cue-name" maxlength="100" dir="auto"></label>
+          <div class="ds-cue">
+            <label><span data-ds="name"></span><input type="text" id="ds-cue-name" maxlength="100" dir="auto"></label>
+            <label><span data-ds="track"></span><select id="ds-track">
+              <option value="music" data-ds="music"></option><option value="voice" data-ds="voice"></option><option value="sfx" data-ds="sfx"></option>
+            </select></label>
+            <label class="ds-check"><input id="ds-mute" type="checkbox"><span data-ds="mute"></span></label>
+          </div>
           <div class="ds-grid">
             <label><span data-ds="start"></span><input id="ds-start" type="number" min="0" max="86400" step="0.001"></label>
             <label><span data-ds="length"></span><input id="ds-length" type="number" min="0.08" max="600" step="0.001"></label>
-            <label><span data-ds="fade"></span><input id="ds-fade" type="number" min="0" max="300" step="0.001"></label>
+            <label><span data-ds="offset"></span><input id="ds-offset" type="number" min="0" max="86400" step="0.001"></label>
+            <label><span data-ds="fade"></span><input id="ds-fade" type="number" min="0" max="300" step="0.0005"></label>
             <label><span data-ds="level"></span><input id="ds-level" type="number" min="-60" max="0" step="0.1"></label>
+            <label><span data-ds="pan"></span><input id="ds-pan" type="number" min="-1" max="1" step="0.01"></label>
           </div>
           <label><span data-ds="brief"></span><textarea id="ds-brief" dir="auto" rows="3" maxlength="2000"></textarea></label>
           <div class="ds-inline"><button class="primary" id="ds-compose" data-ds="compose"></button>
             <button id="ds-use" data-ds="use"></button><button id="ds-remove" class="quiet" data-ds="remove"></button></div>
           <div class="ds-track">
+            <div class="ds-inline">
+              <label><span data-ds="selectTake"></span><select id="ds-takes"></select></label>
+              <button id="ds-more" data-ds="moreTakes" hidden></button>
+            </div>
             <span id="ds-take"></span>
             <div class="ds-inline"><button id="ds-play" data-ds="preview"></button><button id="ds-download" data-ds="download"></button></div>
-            <audio controls id="ds-audio" hidden></audio>
           </div>
           <div class="ds-row"><strong>Voicebox DS</strong><button id="ds-connect" data-ds="connect"></button></div>
           <div id="ds-destination" class="writer-models" hidden><select id="ds-target" aria-label="Voicebox DS"></select><button id="ds-send" data-ds="send"></button></div>
         </div>
       </section>
     </div>
-    <footer><p id="ds-feedback" role="status"></p><button id="ds-export" class="primary" data-ds="export"></button></footer>
+    <footer>
+      <div id="ds-audition" hidden>
+        <audio controls id="ds-audio" hidden></audio>
+        <output id="ds-meter"></output>
+        <button class="quiet" id="ds-dismiss" data-ds="close"></button>
+      </div>
+      <p id="ds-feedback" role="status"></p>
+      <label class="ds-stem"><span data-ds="stem"></span><select id="ds-stem">
+        <option value="" data-ds="fullMix"></option><option value="music" data-ds="music"></option>
+        <option value="voice" data-ds="voice"></option><option value="sfx" data-ds="sfx"></option>
+      </select></label>
+      <button id="ds-preview-mix" data-ds="previewMix"></button><button id="ds-export" class="primary" data-ds="export"></button>
+      <button id="ds-bundle" data-ds="bundle"></button>
+    </footer>
   </dialog>
   <dialog id="ds-confirm" aria-labelledby="ds-question"><form method="dialog">
     <h2 id="ds-question"></h2>

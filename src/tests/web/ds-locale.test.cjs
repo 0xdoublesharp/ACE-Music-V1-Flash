@@ -16,7 +16,8 @@ test('all project, soundtrack and writing controls have text in each supported l
     'saved draft discard noTake empty loading sent copy refresh writerMode song instrumental rewrite analyze ' +
     'lines syllables rhythm rhyme review preview download cancel delete confirmDelete confirmCue confirmSend ' +
     'hosted writeStyle localWarning draftChanged retry unavailable choose unassigned linked chooseProject ' +
-    'timeline undo mix previous saveFailed').split(' ');
+    'timeline undo redo mix previous saveFailed mixer voice sfx master duck protect track offset pan mute ' +
+    'previewMix fullMix bundle stem peak reduction overload silence musicOnly selectTake moreTakes').split(' ');
   for (const key of keys) assert.ok(Object.hasOwn(labels, key), key);
   for (const [key, row] of Object.entries(labels)) {
     assert.equal(row.length, languages.length, key);
@@ -25,6 +26,17 @@ test('all project, soundtrack and writing controls have text in each supported l
       assert.equal(dsText(language, key), row[index]);
       if (row[0].includes('Voicebox DS')) assert.match(row[index], /Voicebox DS/);
     }
+  }
+});
+
+test('each mixer specifies the export format, units and peak thresholds', () => {
+  for (const language of languages) {
+    assert.match(dsText(language, 'bundle'), /[（(]ZIP[)）]/, language);
+    assert.match(dsText(language, 'duck'), /[（(]dB[)）]/, language);
+    assert.match(dsText(language, 'offset'), /[（(]s[)）]/, language);
+    assert.match(dsText(language, 'protect'), /−1 dBFS/, language);
+    assert.match(dsText(language, 'overload'), /0 dBFS/, language);
+    assert.match(dsText(language, 'musicOnly'), /Voicebox DS/, language);
   }
 });
 
