@@ -43,11 +43,65 @@ fn id(value: &Value) -> Result<&str> {
         .as_str()
         .context("Service response has no song ID")
 }
+fn is_combining_or_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{061C}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{06D6}'..='\u{06ED}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+fn cell_width(value: &str) -> usize {
+    value.chars().filter(|c| !is_combining_or_format(*c)).count()
+}
+fn search_fold(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.case_fold() {
+        match c {
+            '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{06D6}'..='\u{06ED}'
+            | '\u{0640}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}' => {}
+            'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
+            '٠'..='٩' => out.push(char::from_u32('0' as u32 + (c as u32 - '٠' as u32)).unwrap_or(c)),
+            '۰'..='۹' => out.push(char::from_u32('0' as u32 + (c as u32 - '۰' as u32)).unwrap_or(c)),
+            _ => out.push(c),
+        }
+    }
+    out
+}
 fn short(value: &str) -> String {
     value.chars().take(8).collect()
 }
 fn truncate(value: &str, n: usize) -> String {
-    value.chars().take(n).collect()
+    let mut out = String::new();
+    let mut base_count = 0usize;
+    for c in value.chars() {
+        if is_combining_or_format(c) {
+            if base_count > 0 {
+                out.push(c);
+            }
+        } else {
+            if base_count >= n {
+                break;
+            }
+            base_count += 1;
+            out.push(c);
+        }
+    }
+    out
 }
 fn duration(seconds: &Value) -> String {
     let value = seconds.as_f64().unwrap_or(0.0).round_ties_even() as u64;
@@ -58,10 +112,10 @@ fn round_seconds(samples: u64) -> f64 {
 }
 
 fn table(headers: &[&str], records: Vec<Vec<String>>) -> String {
-    let mut widths: Vec<_> = headers.iter().map(|s| s.chars().count()).collect();
+    let mut widths: Vec<_> = headers.iter().map(|s| cell_width(s)).collect();
     for row in &records {
         for (index, value) in row.iter().enumerate() {
-            widths[index] = widths[index].max(value.chars().count());
+            widths[index] = widths[index].max(cell_width(value));
         }
     }
     std::iter::once(headers.iter().map(|s| s.to_string()).collect())
@@ -69,7 +123,7 @@ fn table(headers: &[&str], records: Vec<Vec<String>>) -> String {
         .map(|row: Vec<String>| {
             row.iter()
                 .enumerate()
-                .map(|(i, v)| format!("{v}{}", " ".repeat(widths[i] - v.chars().count())))
+                .map(|(i, v)| format!("{v}{}", " ".repeat(widths[i] - cell_width(v))))
                 .collect::<Vec<_>>()
                 .join("   ")
                 .trim_end()
@@ -199,13 +253,12 @@ impl<'a> Client<'a> {
         {
             return Ok(reference.into());
         }
-        let wanted = reference.case_fold().collect::<String>();
+        let wanted = search_fold(reference);
         let mut found = Vec::new();
         let mut unique = HashSet::new();
         for row in self.library(0)? {
             let key = id(&row)?;
-            if (key.starts_with(reference)
-                || string(&row["title"]).case_fold().collect::<String>() == wanted)
+            if (key.starts_with(reference) || search_fold(string(&row["title"])) == wanted)
                 && unique.insert(key.to_string())
             {
                 found.push(row);

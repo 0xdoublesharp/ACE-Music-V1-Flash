@@ -38,12 +38,19 @@ class TokenizerLike(Protocol):
     def decode(self, token_ids: list[int], *, skip_special_tokens: bool) -> str: ...
 
 
+_BIDI_AND_BOM_STRIP = "\ufeff\u200b\u200c\u200d\u200e\u200f\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+
+
+def _strip_line_marks(line: str) -> str:
+    return line.strip().strip(_BIDI_AND_BOM_STRIP).strip()
+
+
 def is_instrumental_lyric(value: Any) -> bool:
     text = str(value or "")
-    if not text.strip():
+    if not _strip_line_marks(text):
         return True
     for line in text.splitlines():
-        stripped = line.strip()
+        stripped = _strip_line_marks(line)
         if not stripped:
             continue
         if re.fullmatch(r"\[\s*\*\s*\]", stripped):
@@ -55,10 +62,10 @@ def is_instrumental_lyric(value: Any) -> bool:
 
 
 def prepare_user_prompt(caption: str, lyrics: str) -> str:
-    caption = caption.strip()
+    caption = caption.lstrip("\ufeff").strip()
     if not caption:
         raise ValueError("LM caption cannot be empty")
-    normalized_lyrics = lyrics.replace("\r\n", "\n").replace("\r", "\n")
+    normalized_lyrics = lyrics.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     normalized_lyrics = "\n".join(line.strip() for line in normalized_lyrics.splitlines())
     if is_instrumental_lyric(normalized_lyrics):
         normalized_lyrics = "[Instrumental]"

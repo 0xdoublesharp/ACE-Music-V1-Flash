@@ -726,3 +726,4 @@ body.score-expanded { overflow:hidden }
 /* Musical time, ABC and shell commands always read from left to right. */
 [dir="rtl"] select { background-position:left 15px center }
 [dir="rtl"] :is(.track, #seek-score, #timeline, pre, code) { direction:ltr }
+.song-title, .song-caption, #song-caption, #song-lyrics { unicode-bidi:plaintext }
