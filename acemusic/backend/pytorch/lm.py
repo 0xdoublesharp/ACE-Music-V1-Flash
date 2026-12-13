@@ -89,8 +89,8 @@ def _is_musa(platform):
 def compute_dtype(platform):
     """The dtype vLLM computes the model in: BF16, or FP16 on a GPU without BF16.
 
-    vLLM refuses BF16 below compute capability 8.0 (Volta and Turing: V100, T4, the RTX 20
-    series). ``ACEMUSIC_VLLM_DTYPE`` overrides the choice.
+    vLLM refuses BF16 below compute capability 8.0. Selecting FP16 does not change
+    vLLM's minimum GPU requirements. ``ACEMUSIC_VLLM_DTYPE`` overrides the choice.
     """
     chosen = os.environ.get("ACEMUSIC_VLLM_DTYPE")
     if chosen:

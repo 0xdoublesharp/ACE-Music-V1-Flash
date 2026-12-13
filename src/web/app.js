@@ -502,31 +502,36 @@ $("song-workspace").onchange=()=>updateSong(active.id,{workspace:$("song-workspa
 // In a desktop webview window.confirm can return without displaying a prompt.
 // Only the explicit confirmation button may send a deletion request.
 const deleteDialog=$("delete-song-dialog");
-$("delete-song").onclick=()=>{
-  if(!active) return;
-  deleteDialog.dataset.session=active.id;
-  $("delete-song-message").textContent=t("song.delete_confirm",{name:$("song-title").value||active.song.title});
+function askDeleteSong(id, name, fromHistory=false) {
+  deleteDialog.dataset.session=id;
+  deleteDialog.dataset.source=fromHistory ? "history" : "player";
+  $("delete-song-message").textContent=t("song.delete_confirm",{name});
   deleteDialog.showModal();
+}
+$("delete-song").onclick=()=>{
+  if(active) askDeleteSong(active.id,$("song-title").value||active.song.title);
 };
 $("delete-song-cancel").onclick=()=>deleteDialog.close();
 $("delete-song-confirm").onclick=async()=>{
-  const version=active;
   if(!deleteDialog.open) return;
+  const {session:id,source}=deleteDialog.dataset;
   deleteDialog.close();
-  if(!version || version.id!==deleteDialog.dataset.session || $("delete-song").disabled) return;
-  $("delete-song").disabled=true;
+  // A history row can refer to a song with no loadable session. The service
+  // rechecks queue membership when it receives the confirmed ID.
+  if(source==="player" && (active?.id!==id || $("delete-song").disabled)) return;
+  if(active?.id===id) $("delete-song").disabled=true;
   try {
     error("");
-    await changeLibrary("delete_song",{id:version.id});
-    versions.delete(version.id);
-    if(reference?.id===version.id) { reference=null; showReference(); }
-    if(active===version) {
+    await changeLibrary("delete_song",{id});
+    versions.delete(id);
+    if(reference?.id===id) { reference=null; showReference(); }
+    if(active?.id===id) {
       autoplay=false;
       showSongFull(false);
       displayVersion(null);
     }
   } catch(e) {
-    if(active===version) $("delete-song").disabled=false;
+    if(active?.id===id) changeState(active.status);
     error(e.message);
   }
 };
@@ -621,6 +626,20 @@ async function loadHistory(append=false) {
         try { openVersion(await (await api(`/api/sessions/${item.id}`)).json()); }
         catch(e) { error(e.message); }
       };
+      li.append(play,open);
+      list.append(li);
+      if(item.orphaned) {
+        // This song may have no checkpoint. Offer deletion without opening it.
+        const remove=$("delete-song").cloneNode(true);
+        remove.removeAttribute("id");
+        remove.removeAttribute("data-i18n-attr");
+        remove.disabled=false;
+        remove.title=t("song.delete");
+        remove.setAttribute("aria-label",`${remove.title}: ${item.title}`);
+        remove.onclick=()=>askDeleteSong(item.id,item.title,true);
+        li.append(remove);
+        continue;
+      }
       rating.className="song-rate";
       for(const [value,key] of [[1,"song.like"],[-1,"song.dislike"]]) {
         const button=document.createElement("button");
@@ -634,8 +653,7 @@ async function loadHistory(append=false) {
         button.onclick=()=>rate(item.id,item.rating,value);
         rating.append(button);
       }
-      li.append(play,open,rating);
-      list.append(li);
+      li.append(rating);
     }
     historyOffset+=page.sessions.length;
     historyMore=page.more;
@@ -762,9 +780,8 @@ for(const [id,key] of [["song-caption","caption"],["song-lyrics","lyrics"]]) {
 // The states a song stays in until someone acts on it.
 const SETTLED=["complete","paused","stopped","failed"];
 
-// `replay` is true while the history of a song that was already settled when it was opened is
-// read back: its old statuses must not put it back into "running", which would keep Delete
-// and Stop disabled until every window of a long song had been downloaded again.
+// While catching up, the page follows the server's current status. Old status
+// events still finish the audio stream, but must not change the controls.
 async function consume(event, version, token, replay=false) {
   if (event.event==="status") {
     if(!replay) {
@@ -857,19 +874,22 @@ async function watch(version, token, cursor=0, replay=false) {
   try {
     while(token===epoch) {
       const data=await (await api(`/api/sessions/${version.id}/events?since=${cursor}`)).json();
-      // Someone resumed the song elsewhere: follow its statuses again.
-      if(replay && !SETTLED.includes(data.status)) { replay=false; changeState(data.status); }
+      if(token!==epoch) return;
+      // A different client can resume the song while we download its history.
+      if(replay && version.status!==data.status) changeState(data.status);
       for(const event of data.events) {
-        if(token!==epoch) return;
         await consume(event,version,token,replay);
+        if(token!==epoch) return;
         cursor=event.seq;
         version.cursor=cursor;
       }
-      if(token!==epoch) return;
-      if (data.events.length<256 && SETTLED.includes(data.status)) {
-        changeState(data.status);
-        loadHistory();
-        break;
+      if(data.events.length<256) {
+        replay=false;
+        if(SETTLED.includes(data.status)) {
+          changeState(data.status);
+          loadHistory();
+          break;
+        }
       }
       await new Promise((resolve)=>setTimeout(resolve,data.events.length>=256?0:220));
     }
@@ -885,6 +905,7 @@ function openVersion(version, fresh=false) {
   if (!versions.has(version.id)) versions.set(version.id,version);
   else Object.assign(versions.get(version.id),version);
   version=versions.get(version.id);
+  version.cursor=0;
   version.trackLoad=null;
   version.mix=["complete","stopped"].includes(version.status) ? "track" : "preview";
   displayVersion(version,fresh);
@@ -938,15 +959,21 @@ function displayVersion(version, fresh=false) {
 
 async function control(action, payload={}) {
   if(!active||(!modelReady&&(action==="resume"||action==="retake"))) return;
+  const token=epoch;
   try {
     error("");
     const response=await (await api(`/api/sessions/${active.id}/${action}`,payload)).json();
+    if(token!==epoch) return;
     if(action==="retake") openVersion(response,true);
-    else if(action==="resume") {
-      changeState("queued");
-      watch(active,++epoch,active.cursor||0);
+    else if(action==="resume" || (action==="stop" && response.status==="stopped")) {
+      // Stopping a paused song is synchronous. Retire any pending PCM read
+      // and continue from the last fully consumed event, including the stop.
+      changeState(response.status);
+      watch(active,++epoch,active.cursor,true);
     }
-  } catch(e) { error(e.message); }
+  } catch(e) {
+    if(token===epoch) error(e.message);
+  }
 }
 
 $("form").addEventListener("submit",(e)=>{

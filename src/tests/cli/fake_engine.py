@@ -127,7 +127,8 @@ for line in sys.stdin:
         elif op == "import":
             result = {"records": [], "next": None}
         elif op == "validate":
-            result = {"missing": False}
+            # Simulate a restart with no saved computation for the requested song.
+            result = {"missing": data["id"] == os.environ.get("FAKE_MISSING_SESSION")}
         elif op in ("normalize", "normalize_next"):
             seed_context = data
             if op == "normalize_next":
