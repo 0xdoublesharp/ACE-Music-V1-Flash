@@ -263,8 +263,7 @@ pub fn onboarding(running: bool) -> Value {
     let recommended = acemusic::plan::recommend(&hardware);
     let settings = acemusic::settings::read();
     let models = settings["models"].as_str().map(|folder| {
-        // MLX takes its width from the page, not from a saved precision: the inspection
-        // reports its folders (`lm`, `lm-mlx-4bit`, ...) without a wanted one.
+        // MLX resolves its own packed folders or the full checkpoint in the launcher.
         let mlx = recommended
             .as_ref()
             .is_some_and(|plan| plan.runtime == acemusic::plan::Runtime::Mlx);
@@ -282,6 +281,7 @@ pub fn onboarding(running: bool) -> Value {
         "settings": {
             "models": settings["models"],
             "launch": settings["launch"],
+            "mlx_bits": settings["mlx_bits"],
             "onboarded": settings["onboarded"] == true,
             "language": settings[crate::menu_text::SETTING],
         },
@@ -291,9 +291,20 @@ pub fn onboarding(running: bool) -> Value {
 
 pub use acemusic::settings::checked_launch;
 
-/// Save what the setup page chose and mark setup as done.
-pub fn save_setup(models: Option<&str>, launch: &Value) -> Result<()> {
+fn setup_values(launch: &Value, mlx_bits: Option<u8>) -> Result<Value> {
     let mut values = serde_json::json!({"launch": checked_launch(launch)?, "onboarded": true});
+    if let Some(bits) = mlx_bits {
+        if !matches!(bits, 4 | 8 | 16) {
+            bail!("MLX precision must be 4, 8 or 16 bits");
+        }
+        values["mlx_bits"] = bits.into();
+    }
+    Ok(values)
+}
+
+/// Save what the setup page chose and mark setup as done.
+pub fn save_setup(models: Option<&str>, launch: &Value, mlx_bits: Option<u8>) -> Result<()> {
+    let mut values = setup_values(launch, mlx_bits)?;
     if let Some(folder) = models.filter(|text| !text.trim().is_empty()) {
         let folder = std::path::absolute(folder.trim())?;
         if !folder.is_dir() {
@@ -307,6 +318,23 @@ pub fn save_setup(models: Option<&str>, launch: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mlx_width_is_shared_with_the_workbench_and_independent_of_staging() {
+        let launch = serde_json::json!({"mode": "manual", "staged": false});
+        for bits in [4, 8, 16] {
+            let saved = setup_values(&launch, Some(bits)).unwrap();
+            assert_eq!(saved["mlx_bits"], bits);
+            assert_eq!(saved["launch"], launch);
+        }
+        assert!(setup_values(&launch, Some(3)).is_err());
+        assert!(
+            setup_values(&launch, None)
+                .unwrap()
+                .get("mlx_bits")
+                .is_none()
+        );
+    }
 
     #[test]
     fn launch_choices_are_checked_before_saving() {

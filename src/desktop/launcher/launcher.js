@@ -25,8 +25,8 @@ let started = 0;            // when the current launch began, for the elapsed ti
 let reached = 0;            // the furthest step the user has seen
 let onboarding = null;      // what the native side found: computer, recommendation, saved settings
 let inspection = null;      // what the chosen models folder holds
-// On Apple silicon only streamed or staged is chosen: MLX quantizes the language model
-// when it loads it, and the memory switches belong to the NVIDIA runtime.
+// MLX can quantize the full checkpoint at load time or use a matching packed model.
+const MLX_BITS = { int4: 4, int8: 8, bf16: 16 };
 const mlx = () => onboarding?.recommended?.runtime === 'mlx';
 
 // ---- the rail and the pages ----
@@ -225,7 +225,7 @@ function showHardware() {
 // ---- how the models will run ----
 
 // The choices as the form shows them, and the same from a plan or a saved launch object.
-const choicesOf = (source) => (mlx() ? { staged: Boolean(source.staged) } : {
+const choicesOf = (source) => (mlx() ? { precision: source.precision, staged: Boolean(source.staged) } : {
   precision: source.precision,
   staged: Boolean(source.staged),
   ...Object.fromEntries(SWITCHES.map((name) => [name, Boolean(source[name])])),
@@ -237,7 +237,7 @@ const setRadio = (name, value) => {
 };
 
 function formChoices() {
-  if (mlx()) return { staged: radio('staged') === 'true' };
+  if (mlx()) return { precision: radio('precision'), staged: radio('staged') === 'true' };
   return {
     precision: radio('precision'),
     staged: radio('staged') === 'true',
@@ -275,13 +275,11 @@ function showPlan() {
   const chip = mlx() ? '.mlx' : '';
   $('plan-origin').textContent = t(same ? 'origin.recommended' : 'origin.yours');
   $('plan-origin').classList.toggle('accent', same);
-  $('plan-title').textContent = mlx()
-    ? generation(chosen.staged)
-    : `${chosen.precision.toUpperCase()} · ${generation(chosen.staged)}`;
+  $('plan-title').textContent = `${chosen.precision.toUpperCase()} · ${generation(chosen.staged)}`;
   $('plan-text').textContent = same
     ? t(`plan.recommended${chip}`, { tier: plan.tier })
     : t(`plan.yours${chip}`, { tier: plan.tier, precision: plan.precision.toUpperCase(), generation: generation(plan.staged) });
-  fact(facts, t('choice.precision'), t(mlx() ? 'precision.mlx' : `precision.${chosen.precision}`));
+  fact(facts, t('choice.precision'), t(`precision.${chosen.precision}`));
   fact(facts, t('choice.generation'), t(chosen.staged ? 'generation.staged' : 'generation.streamed'));
   if (!mlx()) fact(facts, t('choice.memory'), switches.length ? switches.join(t('separator')) : t('switch.none'));
   if (same) {
@@ -291,18 +289,34 @@ function showPlan() {
   }
   $('reset').hidden = same;
   $('generation-note').textContent = t(chosen.staged ? 'generation.staged' : 'generation.streamed');
-  if (mlx()) return;
-  // Under the choices, what the selected one means.
-  const missing = Boolean(inspection?.exists && !inspection.precisions.includes(chosen.precision));
+  const missing = Boolean(inspection?.exists && !hasPrecision(chosen.precision));
   $('precision-note').textContent = t(`precision.${chosen.precision}`) + (missing ? ` ${t('mark.missing')}` : '');
   $('precision-note').classList.toggle('warning', missing);
+}
+
+function hasPrecision(precision) {
+  if (!inspection) return false;
+  return mlx()
+    ? inspection.precisions.includes('bf16') || inspection.mlx.includes(precision)
+    : inspection.precisions.includes(precision);
+}
+
+function initialChoices() {
+  const { recommended, settings } = onboarding;
+  const saved = settings.launch;
+  const chosen = choicesOf(saved?.mode === 'manual' ? { ...recommended, ...saved } : recommended);
+  if (mlx()) {
+    chosen.precision = Object.keys(MLX_BITS).find(key => MLX_BITS[key] === settings.mlx_bits)
+      ?? recommended.precision;
+  }
+  return chosen;
 }
 
 function fillPrecisions() {
   const list = $('precisions');
   const current = radio('precision');
   list.replaceChildren();
-  for (const precision of PRECISIONS) {
+  for (const precision of mlx() ? Object.keys(MLX_BITS) : PRECISIONS) {
     const label = element('label', 'pill');
     const input = element('input');
     input.type = 'radio';
@@ -310,7 +324,7 @@ function fillPrecisions() {
     input.value = precision;
     label.append(input, element('span', '', precision.toUpperCase()));
     if (onboarding.recommended?.precision === precision) label.classList.add('recommended');
-    if (inspection?.exists && !inspection.precisions.includes(precision)) label.classList.add('absent');
+    if (inspection?.exists && !hasPrecision(precision)) label.classList.add('absent');
     list.append(label);
   }
   if (current) setRadio('precision', current);
@@ -323,10 +337,9 @@ function showModels() {
   const notes = $('models-notes');
   list.replaceChildren();
   notes.replaceChildren();
-  // MLX starts at 4 bits, from lm-mlx-4bit or from the full-precision lm, and always
-  // decodes with the draft model. Other runtimes need one of the lm folders.
+  const precision = radio('precision');
   const lm = mlx()
-    ? Boolean(inspection?.precisions.includes('bf16') || inspection?.mlx?.includes('int4'))
+    ? hasPrecision(precision)
     : Boolean(inspection?.precisions.length);
   const ready = Boolean(inspection?.complete) && lm && (!mlx() || inspection.drafter);
   if (!inspection) {
@@ -345,7 +358,10 @@ function showModels() {
     }
     fact(list, t('models.dit'), ...found(inspection.dit));
     fact(list, t('models.decoder'), ...found(inspection.decoder));
-    if (!lm) note(notes, t(mlx() ? 'models.lm.none.mlx' : 'models.lm.none'), 'warning');
+    if (!lm) {
+      const folders = precision === 'bf16' ? 'lm' : `lm-mlx-${MLX_BITS[precision]}bit / lm`;
+      note(notes, mlx() ? `${t('models.missing')} · ${folders}` : t('models.lm.none'), 'warning');
+    }
     if (mlx() && !inspection.drafter) note(notes, t('models.drafter.none'), 'warning');
     const wanted = onboarding.recommended && !mlx() ? formChoices().precision : null;
     if (wanted && inspection.loads && inspection.loads !== wanted) {
@@ -378,7 +394,7 @@ let failure = null;         // why the last download ended, shown until somethin
 
 const downloadRequest = () => ({
   path: $('models').value.trim(),
-  precision: onboarding.recommended && !mlx() ? formChoices().precision : null,
+  precision: onboarding.recommended ? formChoices().precision : null,
   source: radio('source') || 'auto',
   token: $('token').value.trim() || null,
 });
@@ -498,15 +514,11 @@ async function showWizard() {
   onboarding = await invoke('onboarding_state');
   reached = 0;
   $('models').value = onboarding.settings.models || '';
-  $('choice-precision').hidden = mlx();
+  $('choice-precision').hidden = false;
   $('choice-memory').hidden = mlx();
   fillPrecisions();
   if (onboarding.recommended) {
-    const saved = onboarding.settings.launch;
-    // Saved manual choices are laid over the recommendation, as the service does.
-    fillForm(saved?.mode === 'manual'
-      ? choicesOf({ ...onboarding.recommended, ...saved })
-      : choicesOf(onboarding.recommended));
+    fillForm(initialChoices());
     $('choices').hidden = sameChoices(formChoices(), choicesOf(onboarding.recommended));
     $('adjust').hidden = !$('choices').hidden;
   }
@@ -524,6 +536,9 @@ async function showWizard() {
 function launchChoices() {
   if (!onboarding.recommended) return { mode: 'auto' };
   const chosen = formChoices();
+  // The workbench and service share mlx_bits independently of the staging choice.
+  if (mlx()) return chosen.staged === onboarding.recommended.staged
+    ? { mode: 'auto' } : { mode: 'manual', staged: chosen.staged };
   return sameChoices(chosen, choicesOf(onboarding.recommended)) ? { mode: 'auto' } : { mode: 'manual', ...chosen };
 }
 
@@ -543,7 +558,11 @@ $('browse').addEventListener('click', async () => {
   }
 });
 $('begin').addEventListener('click', () =>
-  begin('apply_setup', { models: $('models').value.trim() || null, launch: launchChoices() }));
+  begin('apply_setup', {
+    models: $('models').value.trim() || null,
+    launch: launchChoices(),
+    mlxBits: mlx() ? MLX_BITS[radio('precision')] : null,
+  }));
 $('retry').addEventListener('click', () => begin('begin_setup'));
 $('change').addEventListener('click', () => showWizard().catch((error) => showError(String(error))));
 
