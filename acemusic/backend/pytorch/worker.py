@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from ...host.accelerator import enable_gpu_compatibility, is_gpu_type
+from ...host.accelerator import enable_gpu_compatibility, gpu_api, is_gpu_type
 from ...host.loading import model_load, report_model_loads
 from ...host.encoding import utf8_streams
 from ...host.logging_setup import configure, get_logger
@@ -46,7 +46,7 @@ def take_turns(dit, decoder, device):
     decoder_weights = Resident(decoder.model, device)
     # Until its first window the DiT waits in host memory, like the text encoders.
     dit_weights.leave()
-    torch.cuda.empty_cache()
+    gpu_api(device.type).empty_cache()
 
     class Dit:
         @staticmethod
@@ -62,22 +62,22 @@ def take_turns(dit, decoder, device):
         @staticmethod
         def generate(*args, **kwargs):
             decoder_weights.leave()
-            torch.cuda.empty_cache()
+            gpu_api(device.type).empty_cache()
             dit_weights.enter()
             try:
                 return dit.generate(*args, **kwargs)
             finally:
-                torch.cuda.empty_cache()
+                gpu_api(device.type).empty_cache()
 
     class Decoder:
         @staticmethod
         def iter_pcm(latent, *, start_sample=0):
             dit_weights.leave()
-            torch.cuda.empty_cache()
+            gpu_api(device.type).empty_cache()
             decoder_weights.enter()
             for piece in decoder.iter_pcm(latent, start_sample=start_sample):
                 piece = piece.float().cpu()
-                torch.cuda.empty_cache()
+                gpu_api(device.type).empty_cache()
                 yield piece
 
         @classmethod
@@ -101,25 +101,28 @@ def serve(args):
     from .dit import AceMusicFlashDiT
 
     device = select_device(args.device)
+    gpu = is_gpu_type(device.type) or device.type == "xpu"
     log.info(
         "PyTorch audio worker on {}{}",
         device,
-        f" ({torch.cuda.get_device_name(device)})" if is_gpu_type(device.type) else "",
+        f" ({gpu_api(device.type).get_device_name(device)})" if gpu else "",
     )
-    low_vram = is_gpu_type(device.type) and os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
+    low_vram = gpu and os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
     if low_vram:
         log.info("low-VRAM mode: the DiT and decoder take turns on {}", device)
         # One decoder chunk needs about 1.2 GiB of activations in float16, but the caching
         # allocator reserves several times that unless it is capped. Under the cap it frees
         # cached blocks before asking for more.
         budget = float(os.environ.get("ACEMUSIC_AUDIO_VRAM_GIB", "4")) * 2**30
-        total = torch.cuda.get_device_properties(device).total_memory
-        torch.cuda.set_per_process_memory_fraction(min(1.0, budget / total), device.index or 0)
+        total = gpu_api(device.type).get_device_properties(device).total_memory
+        gpu_api(device.type).set_per_process_memory_fraction(min(1.0, budget / total), device.index or 0)
 
     def synchronize():
         # Include device uploads in loader timing, even on asynchronous backends.
         if is_gpu_type(device.type):
             torch.cuda.synchronize(device)
+        elif device.type == "xpu":
+            torch.xpu.synchronize(device)
         elif device.type == "mps":
             torch.mps.synchronize()
 

@@ -41,6 +41,17 @@ def is_gpu_type(kind: str) -> bool:
     return kind in GPU_DEVICE_TYPES
 
 
+def gpu_api(kind: str):
+    """The ``torch`` module that drives a GPU of this ``torch.device.type``.
+
+    Intel GPUs (``"xpu"``) have their own ``torch.xpu``. The types in :data:`GPU_DEVICE_TYPES`
+    go through ``torch.cuda``, which ``torchada`` redirects to the device on MUSA.
+    """
+    import torch
+
+    return torch.xpu if kind == "xpu" else torch.cuda
+
+
 def enable_gpu_compatibility() -> bool:
     """Load the MUSA compatibility layer when it is installed, before ``import torch``.
 

@@ -16,7 +16,7 @@ from torch import nn
 from transformers import AutoTokenizer
 
 from ...lm.conditions import Condition, format_condition
-from ...host.accelerator import is_gpu_type
+from ...host.accelerator import gpu_api, is_gpu_type
 from ...host.logging_setup import get_logger
 from ...timeline import WINDOW_FRAMES
 from . import compiled
@@ -67,7 +67,8 @@ class AceMusicFlashDiT:
         self.tokenizer = AutoTokenizer.from_pretrained(assets / "tokenizer", local_files_only=True)
         # ACEMUSIC_LOW_VRAM=1: the two text encoders (2.8 GiB) run once per song, so they
         # wait in host memory and visit the GPU only while a new condition is encoded.
-        self.low_vram = is_gpu_type(self.device.type) and os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
+        gpu = is_gpu_type(self.device.type) or self.device.type == "xpu"
+        self.low_vram = gpu and os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
         kernels = load_kernels(self.device)
         self.gdn_backend = kernel_name(kernels[1])
         self.conv_backend = kernel_name(kernels[0]) if kernels[0] is not None else None
@@ -155,7 +156,7 @@ class AceMusicFlashDiT:
             for module in self.encoders[name]:
                 module.to(device)
         if device == "cpu":
-            torch.cuda.empty_cache()
+            gpu_api(self.device.type).empty_cache()
 
     def prefetch_condition(self):
         """Start paging the parked encoder towers in from their file mapping (low-VRAM mode).
@@ -207,6 +208,8 @@ class AceMusicFlashDiT:
     def _sync(self):
         if is_gpu_type(self.device.type):
             torch.cuda.synchronize(self.device)
+        elif self.device.type == "xpu":
+            torch.xpu.synchronize(self.device)
         elif self.device.type == "mps":
             torch.mps.synchronize()
 
