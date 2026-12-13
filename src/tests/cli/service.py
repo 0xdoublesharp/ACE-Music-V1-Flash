@@ -133,13 +133,24 @@ class NativeService(unittest.TestCase):
         jobs = self.call("/api/sessions", dict(caption="Same depth", duration=10, batch=2))
         running, waiting = jobs["batch"]
         self.wait(lambda: self.call("/api/info")["queued"] == [waiting])
+        self.assertFalse(any(row.get("orphaned") for row in self.call("/api/sessions")["sessions"]))
         self.stop()
+        self.env["FAKE_MISSING_SESSION"] = waiting
         self.start("--loop-depth", "1")
-        # Store::open restores the saved record and leaves the queue stopped on restart.
-        self.assertEqual(self.call("/api/sessions/" + waiting)["status"], "queued")
+        # The library can identify a stranded song even though it cannot be opened.
+        history = {row["id"]: row for row in self.call("/api/sessions")["sessions"]}
+        self.assertEqual(history[waiting]["status"], "queued")
+        self.assertTrue(history[waiting]["orphaned"])
+        self.assertNotIn("orphaned", history[running])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.call("/api/sessions/" + waiting)
+        self.assertEqual(error.exception.code, 404)
         self.assertEqual(self.call("/api/info")["queued"], [])
         self.assertFalse(self.call("/api/info")["busy"])
         self.assertEqual(self.call("/api/sessions/" + running)["status"], "paused")
+        # It will never run, so it can be deleted (#39); a queued song in the queue cannot.
+        self.call("/api/library", {"action": "delete_song", "id": waiting})
+        self.assertNotIn(waiting, [song["id"] for song in self.call("/api/sessions")["sessions"]])
 
     def test_tunnel_reports_upstream_depth_and_keeps_settings_local(self):
         self.stop()

@@ -143,6 +143,12 @@ pub fn song(options: &Value, input: &Value) -> Value {
     json!({"title": title, "rating": 0, "workspace": workspace})
 }
 
+// Restart restores the saved status but never rebuilds the in-memory queue.
+// History and deletion must agree even when there is no checkpoint to open.
+fn orphaned(job: &Job) -> bool {
+    job.status == "queued" && !job.enqueued
+}
+
 impl App {
     /// History: the saved duration, the live status, newest first, paged.
     pub(super) fn history(&self, query: &HashMap<String, String>) -> Result<Value> {
@@ -220,6 +226,9 @@ impl App {
                 120
             ));
             row["status"] = json!(job.public_status());
+            if orphaned(&job) {
+                row["orphaned"] = json!(true);
+            }
             row["updated"] = json!(job.updated);
             row["seconds"] = json!(job.saved_samples as f64 / 48000.0);
             row["seed"] = job.options["seed"].clone();
@@ -303,10 +312,12 @@ impl App {
                 let id = string(&data["id"]);
                 let job = store.get(id)?;
                 // A finished member can still belong to a group that is draining.
-                if !matches!(
-                    job.status.as_str(),
-                    "complete" | "stopped" | "failed" | "paused"
-                ) || self.assigned_jobs.lock().unwrap().contains(&job.id)
+                if !(orphaned(&job)
+                    || matches!(
+                        job.status.as_str(),
+                        "complete" | "stopped" | "failed" | "paused"
+                    ))
+                    || self.assigned_jobs.lock().unwrap().contains(&job.id)
                 {
                     bail!("Wait until the song has finished");
                 }

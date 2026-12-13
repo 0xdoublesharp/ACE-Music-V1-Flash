@@ -86,6 +86,22 @@ def _is_musa(platform):
     return callable(is_musa) and bool(is_musa())
 
 
+def compute_dtype(platform):
+    """The dtype vLLM computes the model in: BF16, or FP16 on a GPU without BF16.
+
+    vLLM refuses BF16 below compute capability 8.0. Selecting FP16 does not change
+    vLLM's minimum GPU requirements. ``ACEMUSIC_VLLM_DTYPE`` overrides the choice.
+    """
+    chosen = os.environ.get("ACEMUSIC_VLLM_DTYPE")
+    if chosen:
+        return chosen
+    if platform.is_cuda():
+        capability = platform.get_device_capability()
+        if capability is not None and capability[0] < 8:
+            return "float16"
+    return "bfloat16"
+
+
 def _rocm_attention_backend():
     """The attention backend to ask vLLM for on ROCm, or None to keep vLLM's own choice.
 
@@ -205,7 +221,8 @@ class AceMusicFlashLoopLM(LMStages):
         self.first, self.last = contract.validate_music_tokenizer(self.tokenizer)
         self.think_id = self.tokenizer.convert_tokens_to_ids("</think>")
         self.text_limit = self.tokenizer.convert_tokens_to_ids("<|endoftext|>")
-        # Computation uses BF16 even when vLLM reads packed INT4/INT8 weight tensors.
+        # Computation uses BF16 (FP16 before Ampere, see compute_dtype) even when vLLM reads
+        # packed INT4/INT8 weight tensors.
         # FP8 and MXFP8 store 8-bit weights too; their own names keep them apart from INT8,
         # which is what a song's recorded precision is compared with before it is resumed.
         scheme = checkpoint_scheme(checkpoint)
@@ -273,7 +290,7 @@ class AceMusicFlashLoopLM(LMStages):
         options.update(
             mamba_ssm_cache_dtype="float32",
             model=str(checkpoint),
-            dtype="bfloat16",
+            dtype=compute_dtype(current_platform),
             tensor_parallel_size=1,
             language_model_only=True,
             max_model_len=self.context,
