@@ -1,10 +1,10 @@
 // Discovery only ranks models. Loading is deferred until the user asks for a draft.
-export function writerRank(provider, entry) {
+export function writerRank(entry) {
   const name = [entry.key,entry.id,entry.variant].join(" ");
   if (!entry.available || /translate|translation|embed|rerank|whisper|stable.diffusion/i.test(name)) return -1;
   const qwen = /qwen[-_. ]?4(?!\d)/i.test(name);
   const bits = Number(entry.bits) || Number(name.match(/(?:@q?|[-_.]q)(\d+)(?:bit|_|\b)/i)?.[1]) || 0;
-  return (qwen ? 1e6 : 0) + (provider==="LM Studio" ? 1e5 : 0)
+  return (qwen ? 1e6 : 0)
     + Math.min(1e4, (entry.size_bytes || 0) / 2**30) + Math.min(32,bits) + (entry.loaded ? 0.01 : 0);
 }
 

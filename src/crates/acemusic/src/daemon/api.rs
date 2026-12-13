@@ -532,7 +532,9 @@ fn dispatch(
             reply.status = 202;
             return Ok(reply);
         }
-        ("GET", "/api/songwriter/models") => super::songwriter::models(),
+        ("GET", "/api/songwriter/models") => {
+            super::songwriter::models(query.get("provider").map(String::as_str))?
+        }
         ("GET", "/api/songwriter/voices") => super::dictation::models(&saved_settings()),
         ("POST", "/api/songwriter/draft" | "/api/songwriter/dictate") => {
             let dictate = path == "/api/songwriter/dictate";

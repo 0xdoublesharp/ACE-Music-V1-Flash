@@ -112,7 +112,6 @@ fn memory_report(report: &str) -> Option<u64> {
 }
 
 fn budget(entry: &mut Value, free: Option<u64>) {
-    let studio = entry["key"].is_string();
     if entry["loaded"] == true {
         entry["available"] = json!(true);
         entry["loadable"] = json!(false);
@@ -121,18 +120,18 @@ fn budget(entry: &mut Value, free: Option<u64>) {
     let (Some(size), Some(free)) = (entry["size_bytes"].as_u64().filter(|&n| n > 0), free) else {
         return;
     };
-    // LM Studio's 4096-token estimate for the local 8-bit MLX model is 1.4x
-    // its weight size. Keep headroom for context and runtime buffers.
-    let overhead = if studio {
-        size.saturating_mul(4) / 10
-    } else {
-        size / 5
-    };
-    let needed = size.saturating_add(overhead.max(2 << 30));
+    if entry["key"].is_string() {
+        // A file-size multiplier is not a reliable estimate for an MLX model.
+        // LM Studio checks the requested context and its own loading guardrails.
+        entry["available"] = json!(true);
+        entry["loadable"] = json!(true);
+        return;
+    }
+    let needed = size.saturating_add((size / 5).max(2 << 30));
     entry["required_bytes"] = json!(needed);
     entry["free_bytes"] = json!(free);
     entry["available"] = json!(needed <= free);
-    entry["loadable"] = json!(studio && needed <= free);
+    entry["loadable"] = json!(false);
 }
 
 fn eligible(entry: &Value, data: &Value) -> bool {
@@ -170,6 +169,13 @@ fn choices(provider: &str, catalog: &Value) -> Vec<Value> {
             }
             if provider == "LM Studio" {
                 let size = item["size_bytes"].as_u64();
+                let studio_entry=|mut entry:Value| {
+                    if item["capabilities"]["reasoning"]["allowed_options"].as_array()
+                        .is_some_and(|options| options.iter().any(|value|value=="off")) {
+                        entry["reasoning_off"]=json!(true);
+                    }
+                    entry
+                };
                 // Use the actual loaded instance. Requesting the catalog key can silently
                 // load a different, much larger quantization alongside the music models.
                 let loaded: Vec<_> = item["loaded_instances"]
@@ -177,7 +183,7 @@ fn choices(provider: &str, catalog: &Value) -> Vec<Value> {
                     .into_iter()
                     .flatten()
                     .filter_map(|instance| instance["id"].as_str())
-                    .map(|id| json!({"id":id,"key":key,"available":true,"loaded":true,"size_bytes":size}))
+                    .map(|id| studio_entry(json!({"id":id,"key":key,"available":true,"loaded":true,"size_bytes":size})))
                     .collect();
                 if !loaded.is_empty() {
                     return loaded;
@@ -189,7 +195,7 @@ fn choices(provider: &str, catalog: &Value) -> Vec<Value> {
                 if let Some(variants)=item["variants"].as_array() {
                     entry["alternatives"]=json!(variants.iter().filter(|v|v.is_string() && **v!=item["selected_variant"]).collect::<Vec<_>>());
                 }
-                return vec![entry];
+                return vec![studio_entry(entry)];
             }
             vec![
                 json!({"id":key,"available":true,"loaded":null,"size_bytes":item["size"].as_u64()}),
@@ -228,23 +234,36 @@ fn inspect(entries: &mut [Value], state: Option<Value>, free: Option<u64>) {
     }
 }
 
-pub(super) fn models() -> Value {
+pub(super) fn models(provider: Option<&str>) -> Result<Value> {
+    // The composer queries only the selected server. Keep the combined inventory
+    // for tools that explicitly list all installed writers.
+    ensure!(
+        matches!(provider, None | Some("LM Studio" | "Ollama")),
+        "Unknown local provider"
+    );
     // Use one timeout window even if both servers are stale. Listing and
     // runtime state are separate Ollama calls; a missing /ps means unknown.
-    std::thread::scope(|scope| {
-        let lm_studio = scope.spawn(|| scan("LM Studio").ok());
-        let running = scope.spawn(running_ollama);
-        let mut ollama = scan("Ollama").ok();
+    Ok(std::thread::scope(|scope| {
+        let studio = (provider != Some("Ollama")).then(|| scope.spawn(|| scan("LM Studio").ok()));
+        let running = (provider != Some("LM Studio")).then(|| scope.spawn(running_ollama));
+        let mut catalog = json!({});
         let free = available_memory();
-        let mut studio = lm_studio.join().ok().flatten();
-        if let Some(entries) = &mut studio {
-            inspect(entries, None, free);
+        if let Some(task) = running {
+            let mut ollama = scan("Ollama").ok();
+            if let Some(entries) = &mut ollama {
+                inspect(entries, task.join().ok().flatten(), free);
+            }
+            catalog["Ollama"] = json!(ollama);
         }
-        if let Some(entries) = &mut ollama {
-            inspect(entries, running.join().ok().flatten(), free);
+        if let Some(task) = studio {
+            let mut models = task.join().ok().flatten();
+            if let Some(entries) = &mut models {
+                inspect(entries, None, free);
+            }
+            catalog["LM Studio"] = json!(models);
         }
-        json!({"LM Studio":studio, "Ollama":ollama})
-    })
+        catalog
+    }))
 }
 
 // Some writers annotate each rhyme with a letter. A repeated label on lyric
@@ -513,10 +532,21 @@ struct StudioLoad(String);
 
 impl StudioLoad {
     fn start(model: &str) -> Result<Self> {
+        if cfg!(target_os = "macos")
+            && let Ok(report) = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "kern.memorystatus_vm_pressure_level"])
+                .output()
+            && report.status.success()
+        {
+            ensure!(
+                String::from_utf8_lossy(&report.stdout).trim() == "1",
+                "macOS reports elevated memory pressure. Wait before loading a new LM Studio writer."
+            );
+        }
         let result: Value = agent(150)
             .post(format!("{LM_STUDIO}/api/v1/models/load"))
             .send_json(json!({"model":model,"context_length":4096,"echo_load_config":true}))
-            .context("Check free memory or load the model in LM Studio and refresh.")?
+            .context("LM Studio could not load the selected writer. Check its server and model settings.")?
             .body_mut()
             .read_json()?;
         ensure!(
@@ -554,7 +584,25 @@ fn local_result(mode: Mode, result: &Value) -> Result<Value> {
     let text = choice["message"]["content"]
         .as_str()
         .or_else(|| result["message"]["content"].as_str());
-    parse(mode, text.context("No song returned")?)
+    parse(
+        mode,
+        text.filter(|s| !s.trim().is_empty()).context(
+            "The writer returned no final answer. Check the model's reasoning settings.",
+        )?,
+    )
+}
+
+fn studio_body(entry: &Value, model: &str, messages: Value, schema: Value) -> Value {
+    let mut body = json!({
+        "model":model,"messages":messages,"max_tokens":1800,"temperature":0.8,"stream":false,
+        "response_format":{"type":"json_schema","json_schema":{"name":"song","strict":true,"schema":schema}}
+    });
+    // Qwen 4 can finish constrained decoding with an empty final message if
+    // reasoning is enabled. Only opt out if the model advertises that option.
+    if entry["reasoning_off"] == true {
+        body["reasoning_effort"] = json!("none");
+    }
+    body
 }
 
 pub(super) fn draft(data: &Value) -> Result<Value> {
@@ -601,10 +649,7 @@ pub(super) fn draft(data: &Value) -> Result<Value> {
     let (url, body) = if provider == "LM Studio" {
         (
             format!("{LM_STUDIO}/v1/chat/completions"),
-            json!({
-                "model":model,"messages":messages,"max_tokens":1800,"temperature":0.8,"stream":false,
-                "response_format":{"type":"json_schema","json_schema":{"name":"song","strict":true,"schema":schema}}
-            }),
+            studio_body(entry, model, messages, schema),
         )
     } else {
         let mut body = json!({"model":model,"messages":messages,"think":false,
@@ -637,15 +682,47 @@ mod tests {
     }
 
     #[test]
-    fn memory_limits_apply_to_cold_models_only_and_preserve_explicit_variants() {
+    fn studio_reasoning_controls_follow_the_model_for_cold_and_loaded_instances() {
+        let mut model = json!({"type":"llm","key":"qwen4","capabilities":{"reasoning":{"allowed_options":["off","low","high"],"default":"high"}}});
+        for instances in [json!([]), json!([{"id":"user-loaded"}])] {
+            model["loaded_instances"] = instances;
+            let catalog = json!({"models":[model,{"type":"llm","key":"other"}]});
+            let entries = choices("LM Studio", &catalog);
+            assert_eq!(entries[0]["reasoning_off"], true);
+            assert!(entries[1]["reasoning_off"].is_null());
+            let body = studio_body(
+                &entries[0],
+                "active-id",
+                json!([]),
+                Mode::Song.local_schema(),
+            );
+            assert_eq!(body["model"], "active-id");
+            assert_eq!(body["reasoning_effort"], "none");
+            assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+            assert!(
+                studio_body(&entries[1], "other", json!([]), Mode::Song.local_schema())
+                    .get("reasoning_effort")
+                    .is_none()
+            );
+        }
+        let empty = json!({"choices":[{"finish_reason":"stop","message":{"content":"","reasoning_content":"private"}}]});
+        assert!(
+            local_result(Mode::Song, &empty)
+                .unwrap_err()
+                .to_string()
+                .contains("final answer")
+        );
+    }
+
+    #[test]
+    fn studio_uses_its_own_load_guardrails_and_preserves_explicit_variants() {
         let catalog = json!({"models":[{"type":"llm","key":"qwen4","size_bytes":59_897_108_326u64,"selected_variant":"qwen4@8bit"}]});
         let mut entries = choices("LM Studio", &catalog);
         let entry = &mut entries[0];
         assert_eq!(entry["variant"], "qwen4@8bit");
-        budget(entry, Some(42 << 30));
-        assert_eq!(entry["available"], false);
-        assert!(entry["required_bytes"].as_u64().unwrap() > 77 << 30);
-        budget(entry, Some(85 << 30));
+        budget(entry, Some(58 << 30));
+        assert_eq!(entry["available"], true);
+        assert!(entry.get("required_bytes").is_none());
         assert_eq!(entry["loadable"], true);
         assert!(!eligible(
             entry,
@@ -663,6 +740,10 @@ mod tests {
         budget(entry, Some(1));
         assert_eq!(entry["available"], true);
         assert_ne!(entry["loadable"], true);
+        let mut ollama = json!({"id":"other","size_bytes":59_897_108_326u64,"loaded":false});
+        budget(&mut ollama, Some(42 << 30));
+        assert_eq!(ollama["available"], false);
+        assert_eq!(ollama["loadable"], false);
     }
 
     #[test]

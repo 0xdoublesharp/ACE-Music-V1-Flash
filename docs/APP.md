@@ -59,7 +59,7 @@ The top bar shows the state of the models and of the current song:
 
 Open **Songwriter** to turn an idea into a production description and lyrics. For example, try “Boom bap at 92 BPM, dusty drums, a walking bass line and a close-miked rap vocal.” Add a theme such as “making an old music player feel new again” and choose **Internal rhyme**. AABB pairs adjacent lines. ABAB rhymes alternating lines.
 
-**This computer** checks LM Studio on port 1234 and Ollama on port 11434. Start the local server and press **Refresh**. ACE Music DS prefers Qwen 4 in LM Studio. You can choose another installed writer and keep that selection. Load a different variant in LM Studio and refresh to use it.
+**LM Studio** is the default provider. Start its local server on port 1234 and press **Refresh**. ACE Music DS prefers Qwen 4. You can choose another installed writer or load a different variant in LM Studio and refresh. To use Ollama on port 11434, select it under **Provider**. Songwriter remembers your choice and stays on that server.
 
 In DS, **Dictate** lets you choose an installed Whisper model and a destination for the text. Press **Record**, speak for up to 30 seconds, then press **Stop**. Review the text before drafting. A local draft fills blank fields, including tempo, length, key and meter. **Undo** preserves your subsequent edits.
 

@@ -43,11 +43,13 @@ In **Score a script**, find a local Voicebox DS project and choose **Import chap
 
 ## Local and hosted songwriting
 
-**Songwriter** opens with **This computer** selected. Type an idea or use **Dictate**. Start LM Studio on port 1234 or Ollama on 11434 and press **Refresh**. Automatic selection prefers Qwen 4 in LM Studio, using model size and precision to rank eligible writers. Choose a specific writer to remember it on this computer. **Use automatic selection** clears that choice.
+**Songwriter** starts with **LM Studio** and prefers Qwen 4. Start the local server on port 1234 and press **Refresh**. Type an idea or use **Dictate**. Choose a writer to remember it on this computer. **Use automatic selection** clears the model choice for that provider.
+
+To use Ollama, select **Ollama** in **Provider** and start its server on port 11434. The composer remembers your local provider and queries only that server. If it goes offline, restart it and press **Refresh** or choose another provider yourself.
 
 **Draft style and lyrics** fills blank description, lyrics, tempo, duration, key and meter fields. **Undo** removes only the suggestions that still match the draft. **Review draft and refine lyrics** opens a separate copy for section rewrites and explicit replacement. **Generate** starts the music engine after review.
 
-Listing models never starts inference or downloads weights. On macOS, DS estimates the memory needed to start a writer and checks again when you draft. For another quantization, load it in LM Studio and refresh. DS uses the running instance. Local drafts and dictation wait for an idle music engine.
+Listing models never starts inference or downloads weights. On macOS, **Draft** checks memory pressure before asking LM Studio to load the writer with a 4,096-token context. LM Studio applies its own loading limits. DS releases the instance it started after the draft. To use another quantization or keep the writer in memory, load it in LM Studio and refresh. Local drafts and dictation require an idle music engine.
 
 ### Dictate locally
 

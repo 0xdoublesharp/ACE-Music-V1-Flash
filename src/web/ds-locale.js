@@ -1,6 +1,7 @@
 // Each row follows this order. Keep English first for older or unknown preferences.
 const languages = ["en", "zh", "ja", "ko", "es", "fr", "pt-BR", "ru", "ar", "hi"];
 const labels = {
+  loadOnDraft: ["Loads on draft","生成草稿时加载","下書き作成時に読み込み","초안 작성 시 로드","Se carga al redactar","Chargé à la rédaction","Carrega ao criar rascunho","Загрузится при создании черновика","يُحمّل عند كتابة المسودة","ड्राफ़्ट बनाते समय लोड होगा"],
   voiceTarget: ["Insert text into","输入到","入力先","텍스트 입력 위치","Insertar texto en","Insérer le texte dans","Inserir texto em","Вставить текст в","إدراج النص في","यहाँ लिखें"],
   dictate: ["Dictate","语音输入","音声入力","받아쓰기","Dictar","Dicter","Ditar","Диктовка","إملاء","बोलकर लिखें"],
   speechModel: ["Local speech model","本地语音模型","ローカル音声モデル","로컬 음성 모델","Modelo de voz local","Modèle vocal local","Modelo de voz local","Локальная модель речи","نموذج الكلام المحلي","स्थानीय वाक् मॉडल"],

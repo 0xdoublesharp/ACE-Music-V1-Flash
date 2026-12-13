@@ -709,6 +709,11 @@ document.querySelectorAll("[data-copy]").forEach((button)=>button.onclick=async(
 });
 setupPrompts();
 
+// Hosted providers are one-off choices. A legacy combined model list may have
+// picked Ollama automatically, so only remember explicit provider selections.
+function localWriterProvider() {
+  return stored("writer-provider")==="Ollama" ? "Ollama" : "LM Studio";
+}
 // Fill only empty fields. Keep the full draft for review and explicit replacement.
 function setupSongwriter() {
   const panel=$("songwriter"), form=$("form").elements;
@@ -717,11 +722,12 @@ function setupSongwriter() {
   const mode=$("writer-mode"), theme=$("writer-theme"), idea=$("writer-idea"), rhyme=$("writer-rhyme");
   const style=$("writer-style"), lyrics=$("writer-lyrics"), section=$("writer-section");
   const draft=$("writer-draft"), rewrite=$("writer-rewrite"), apply=$("writer-apply");
-  const hosted=()=>providerField.value!=="local";
+  const hosted=()=>!["LM Studio","Ollama"].includes(providerField.value);
+  const preferenceKey=()=>providerField.value==="Ollama" ? "writer-model-ollama" : "writer-model";
   const instrumental=()=>mode.value==="instrumental";
   const undo=$("writer-undo"), resultPanel=$("writer-result");
   const choices=new Map();
-  let busy=false, revision=0, sections=[], changes=[], preferred=stored("writer-model");
+  let busy=false, revision=0, sections=[], changes=[], preferred="";
   function update() {
     const ready=hosted() ? modelId.value.trim() && key.value.trim() : choices.get(select.value)?.available;
     draft.disabled=busy || !ready || !idea.value.trim();
@@ -739,7 +745,7 @@ function setupSongwriter() {
     refresh.disabled=busy;
     undo.disabled=busy;
     undo.hidden=!changes.length;
-    $("writer-auto").hidden=!preferred;
+    $("writer-auto").hidden=hosted() || !preferred;
     $("writer-auto").disabled=busy;
   }
   function review() {
@@ -768,7 +774,9 @@ function setupSongwriter() {
   }
   async function discover() {
     if(busy || hosted()) return;
-    const ticket=++revision;
+    const ticket=++revision, provider=providerField.value;
+    const saved=stored(preferenceKey());
+    preferred=saved?.startsWith("["+JSON.stringify(provider)+",") ? saved : "";
     choices.clear();
     busy=true;
     select.replaceChildren(new Option(t("writer.model"),""));
@@ -776,37 +784,36 @@ function setupSongwriter() {
     message(t("writer.scanning"));
     $("writer-availability").textContent="";
     try {
-      const catalog=await (await api("/api/songwriter/models")).json();
+      const catalog=await (await api("/api/songwriter/models?provider="+encodeURIComponent(provider))).json();
       if(ticket!==revision) return;
       const hints=[];
       let best="", rank=-1, hasSize=false;
       const gib=bytes=>(bytes/2**30).toFixed(1)+" GiB";
-      for(const [provider,models] of Object.entries(catalog)) {
-        if(!models) hints.push(t("writer.offline",{provider}));
-        for(const entry of models||[]) {
-          const {id,available,size_bytes:size}=entry;
-          const detail=[provider,id];
-          if(entry.variant) detail.push(entry.variant.split("@").at(-1));
-          if(size>0) { detail.push(gib(size)); hasSize=true; }
-          if(!available) {
-            if(!entry.required_bytes) { hints.push(t("writer.load",{model:detail.slice(1).join(" · ")})); continue; }
-            const reason=ds("memoryNeeded")+" "+gib(entry.required_bytes)+" · "+ds("freeMemory")+" "+gib(entry.free_bytes);
-            hints.push(id+" · "+reason);
-            detail.push(reason);
-          } else if(entry.loaded!=null) detail.push(t(entry.loaded?"model.ready":"model.cold"));
-          // LM Studio can change its default precision under the same key.
-          const value=JSON.stringify(entry.variant ? [provider,id,entry.variant] : [provider,id]);
-          const score=writerRank(provider,entry);
-          if(score>rank) { rank=score; best=value; }
-          choices.set(value,entry);
-          const option=new Option(detail.join(" · "),value);
-          option.disabled=!available;
-          select.add(option);
-          for(const variant of entry.alternatives||[]) {
-            const info=new Option(t("writer.load",{model:variant}),"");
-            info.disabled=true;
-            select.add(info);
-          }
+      const models=catalog[provider];
+      if(!models) hints.push(t("writer.offline",{provider}));
+      for(const entry of models||[]) {
+        const {id,available,size_bytes:size}=entry;
+        const detail=[id];
+        if(entry.variant) detail.push(entry.variant.split("@").at(-1));
+        if(size>0) { detail.push(gib(size)); hasSize=true; }
+        if(!available) {
+          if(!entry.required_bytes) { hints.push(t("writer.load",{model:detail.join(" · ")})); continue; }
+          const reason=ds("memoryNeeded")+" "+gib(entry.required_bytes)+" · "+ds("freeMemory")+" "+gib(entry.free_bytes);
+          hints.push(id+" · "+reason);
+          detail.push(reason);
+        } else if(entry.loaded!=null) detail.push(entry.loaded?t("model.ready"):ds("loadOnDraft"));
+        // LM Studio can change its default precision under the same key.
+        const value=JSON.stringify(entry.variant ? [provider,id,entry.variant] : [provider,id]);
+        const score=writerRank(entry);
+        if(score>rank) { rank=score; best=value; }
+        choices.set(value,entry);
+        const option=new Option(detail.join(" · "),value);
+        option.disabled=!available;
+        select.add(option);
+        for(const variant of entry.alternatives||[]) {
+          const info=new Option(t("writer.load",{model:variant}),"");
+          info.disabled=true;
+          select.add(info);
         }
       }
       select.value=preferred ? (choices.has(preferred)?preferred:"") : best;
@@ -856,12 +863,17 @@ function setupSongwriter() {
     showMode();
     if(!hosted()) discover();
   };
-  providerField.value="local";
+  providerField.value=localWriterProvider();
   providerField.onchange=()=>{
     key.value="";
     message("");
-    modelId.value=providerField.value==="Claude"?"claude-haiku-4-5":"gpt-4.1-mini";
-    if(hosted()) update(); else discover();
+    if(hosted()) {
+      modelId.value=providerField.value==="Claude"?"claude-haiku-4-5":"gpt-4.1-mini";
+      update();
+      return;
+    }
+    store("writer-provider",providerField.value);
+    return discover();
   };
   key.oninput=modelId.oninput=idea.oninput=style.oninput=update;
   rhyme.onchange=lyrics.oninput=review;
@@ -869,7 +881,7 @@ function setupSongwriter() {
   refresh.onclick=discover;
   select.onchange=()=>{
     preferred=select.value;
-    store("writer-model",preferred);
+    store(preferenceKey(),preferred);
     message("");
     update();
   };
@@ -1692,7 +1704,7 @@ const projects=setupProjects({
     queueMicrotask(()=>$("writer-idea").focus());
   },
   refreshWriter() {
-    $("writer-provider").value="local";
+    $("writer-provider").value=localWriterProvider();
     $("writer-mode").onchange();
     showOutput();
   },

@@ -270,8 +270,8 @@ test('a successful retry clears only its own reconnect message', async () => {
   }
 });
 
-async function writerPage({catalog,reply}={}) {
-  const controls=new Map(), requests=[], saved=new Map();
+async function writerPage({catalog,reply,saved=new Map()}={}) {
+  const controls=new Map(), requests=[], scans=[];
   const $ = id => {
     if (!controls.has(id)) {
       const label={};
@@ -297,22 +297,25 @@ async function writerPage({catalog,reply}={}) {
     stored:key=>saved.get(key), store:(key,value)=>saved.set(key,value),
     Option:class { constructor(label,value){this.label=label;this.value=value;} },
     async api(path,data) {
-      if(path==='/api/songwriter/models') return json(catalog||{
-        'LM Studio':[{id:'large',available:false,size_bytes:60e9}],
-        Ollama:[{id:'small',available:true,loaded:true,size_bytes:2**30}],
-      });
+      if(path.startsWith('/api/songwriter/models')) {
+        scans.push(path);
+        return json(catalog||{
+          'LM Studio':[{id:'large',available:false,size_bytes:60e9},{id:'small',available:true,loaded:true,size_bytes:2**30}],
+          Ollama:[{id:'other',available:true,loaded:true}],
+        });
+      }
       assert.equal(path,'/api/songwriter/draft');
       requests.push(data);
       return json(reply ? await reply(data) : {style:'rap',lyrics:'[Verse]\nDay\nPlay'});
     },
   });
-  vm.runInContext(section('function setupSongwriter()', 'setupSongwriter();')+'setupSongwriter();',ctx);
+  vm.runInContext(section('function localWriterProvider()', 'setupSongwriter();')+'setupSongwriter();',ctx);
   async function open() {
     $('songwriter').open=true;
     $('songwriter').ontoggle();
     await nextTurn();
   }
-  return {$,open,projects,fields,requests,saved};
+  return {$,open,projects,fields,requests,saved,scans};
 }
 
 test('local drafting skips unloaded LM Studio models and only Apply replaces the form', async () => {
@@ -337,16 +340,25 @@ test('local drafting skips unloaded LM Studio models and only Apply replaces the
   assert.equal(fields.lyrics.value,'[Verse]\nDay\nPlay');
 });
 
-test('the best eligible local writer is selected, but a missing explicit choice is never substituted', async () => {
+test('Ollama requires an explicit provider choice, and a missing manual model is never substituted', async () => {
   const catalog={Ollama:[{id:'big',available:true,loaded:false}]};
-  const {$,open,saved}=await writerPage({catalog});
+  const {$,open,saved,scans}=await writerPage({catalog});
   await open();
+  assert.equal($('writer-provider').value,'LM Studio');
+  assert.equal($('writer-draft').disabled,true);
+  assert.deepEqual(scans,['/api/songwriter/models?provider=LM%20Studio']);
+  $('writer-provider').value='Ollama';
+  await $('writer-provider').onchange();
+  assert.equal(scans.at(-1),'/api/songwriter/models?provider=Ollama');
   assert.equal($('writer-draft').disabled,false);
   const select=$('writer-model');
   select.value=select.options[1].value;
   select.onchange();
   assert.equal($('writer-draft').disabled,false);
-  assert.equal(saved.get('writer-model'),select.value);
+  const reopened=await writerPage({catalog,saved});
+  await reopened.open();
+  assert.equal(reopened.$('writer-provider').value,'Ollama');
+  assert.equal(reopened.$('writer-model').value,select.value);
   catalog.Ollama=[{id:'replacement',available:true,loaded:true}];
   await $('writer-refresh').onclick();
   assert.equal(select.value,'');
@@ -361,10 +373,16 @@ test('LM Studio Qwen 4 wins over a loaded alternative until the user picks anoth
   const picker=$('writer-model');
   assert.equal(picker.value,JSON.stringify(['LM Studio','pro']));
   assert.equal(requests.length,0);
+  assert.ok(!picker.options.some(o=>o.value.includes('Ollama')));
+  $('writer-provider').value='Ollama';
+  await $('writer-provider').onchange();
   picker.value=JSON.stringify(['Ollama','local']);picker.onchange();
   await $('writer-refresh').onclick();
   await $('writer-draft').onclick();
   assert.equal(requests[0].model,'local');
+  $('writer-provider').value='LM Studio';
+  await $('writer-provider').onchange();
+  assert.equal(picker.value,JSON.stringify(['LM Studio','pro']));
 });
 
 test('a single local draft fills empty fields and undo leaves manual edits intact',async()=>{
@@ -415,20 +433,23 @@ test('a manually selected variant cannot silently switch on refresh',async()=>{
   assert.equal($('writer-draft').disabled,false);
 });
 
-test('an unavailable preferred model is visible, and only a feasible choice is automatic',async()=>{
+test('an unavailable Qwen does not send a draft to Ollama even with an old fallback preference',async()=>{
   const catalog={'LM Studio':[{id:'qwen4',available:false,required_bytes:80e9,free_bytes:40e9,size_bytes:60e9}],
     Ollama:[{id:'translateGemma',available:true},{id:'inkling-2-mini',available:true}]};
-  const {$,open,requests}=await writerPage({catalog});
+  const saved=new Map([['writer-model',JSON.stringify(['Ollama','inkling-2-mini'])]]);
+  const {$,open,requests}=await writerPage({catalog,saved});
   await open();
-  assert.equal($('writer-model').value,JSON.stringify(['Ollama','inkling-2-mini']));
+  assert.equal($('writer-model').value,'');
+  assert.equal($('writer-draft').disabled,true);
   assert.ok($('writer-model').options.some(item=>item.label.includes('qwen4')));
+  await $('writer-draft').onclick();
   assert.equal(requests.length,0);
 });
 
 test('hosted drafting is opt-in and clears the key after one request', async () => {
   const {$,requests,saved}=await writerPage();
   const provider=$('writer-provider');
-  assert.equal(provider.value,'local');
+  assert.equal(provider.value,'LM Studio');
   provider.value='Claude';
   provider.onchange();
   $('writer-idea').value='boom bap';
