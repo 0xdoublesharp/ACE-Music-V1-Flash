@@ -158,7 +158,7 @@ with urllib.request.urlopen(f"{ACE}/api/sessions/{song['id']}/flac") as audio:
 
 ### `POST /api/model/initialize`
 
-`{"weight_bits": 4}`와 같이 비트 수를 지정하여 언어 모델을 4, 8 또는 16비트로 다시 로드합니다. MLX 백엔드에서 생성 중이거나 대기 중인 곡이 없을 때 사용할 수 있습니다. 응답의 상태 코드는 202이며 본문은 `/api/info`와 같습니다. `readiness`가 다시 `ready`가 될 때까지 `/api/info`를 조회합니다.
+`{"weight_bits": 4}`와 같이 비트 수를 지정하여 언어 모델을 4, 8 또는 16비트로 다시 로드합니다. MLX 백엔드에서 생성 중이거나 대기 중인 곡이 없을 때 사용할 수 있습니다. 응답의 상태 코드는 202이며 본문은 `/api/info`와 같습니다. `readiness`가 다시 `ready`가 될 때까지 `/api/info`를 조회합니다. 로드된 정밀도는 설정 파일에 `mlx_bits`로 저장되며, 다음 시작 시 `--bits`를 지정하지 않으면 같은 정밀도로 다시 로드됩니다.
 
 ### `POST /api/shutdown`
 

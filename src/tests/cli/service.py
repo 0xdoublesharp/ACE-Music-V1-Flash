@@ -129,6 +129,21 @@ class NativeService(unittest.TestCase):
         self.start("--loop-depth", "2")
         applied(2, "cli")
 
+    def test_applied_model_precision_is_saved_for_the_next_start(self):
+        settings = self.root / "config/acemusic/settings.json"
+        self.call("/api/desktop", {"close_to_tray": True})
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/model/initialize",
+            data=json.dumps({"weight_bits": 16}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            self.assertEqual(response.status, 202)
+        self.wait(lambda: json.loads(settings.read_text()).get("mlx_bits") == 16)
+        self.assertEqual(self.call("/api/info")["flash_precision"], "BF16")
+        # Other saved settings are kept.
+        self.assertTrue(json.loads(settings.read_text())["close_to_tray"])
+
     def test_restart_preserves_queued_song_without_running_it_at_another_depth(self):
         jobs = self.call("/api/sessions", dict(caption="Same depth", duration=10, batch=2))
         running, waiting = jobs["batch"]

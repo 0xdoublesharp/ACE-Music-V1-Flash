@@ -13,6 +13,11 @@ use std::path::Path;
 #[derive(Default)]
 pub struct Flags {
     pub precision: Option<Precision>,
+    /// `--bits` was given for this launch.
+    pub bits: bool,
+    /// The MLX width last applied with the page's precision switch (4, 8 or 16), from the
+    /// settings file's `mlx_bits`.
+    pub mlx_bits: Option<u8>,
     pub target: Option<std::path::PathBuf>,
     pub explicit_drafter: bool,
     pub music_drafter_target: Option<std::path::PathBuf>,
@@ -58,6 +63,16 @@ pub fn core_depth(
         return Ok((depth as u8, "settings"));
     }
     Ok((2, "default"))
+}
+
+/// The precision an MLX width loads; MLX has no other widths.
+pub fn mlx_precision(bits: u8) -> Option<Precision> {
+    match bits {
+        4 => Some(Precision::Int4),
+        8 => Some(Precision::Int8),
+        16 => Some(Precision::Bf16),
+        _ => None,
+    }
 }
 
 const SWITCHES: [(&str, &str); 3] = [
@@ -178,8 +193,15 @@ pub fn decide(
         .as_ref()
         .is_some_and(|plan| plan.runtime == Runtime::Mlx)
     {
-        // MLX takes its precision from --bits and the page; only the order of the stages
-        // is chosen here.
+        // MLX takes its precision from --bits and the page's switch, not from the plan; the
+        // width last applied there is loaded again unless this launch gives --bits.
+        if !flags.bits
+            && let Some(bits) = flags.mlx_bits
+            && let Some(precision) = mlx_precision(bits)
+        {
+            launch.arguments.extend(["--bits".into(), bits.to_string()]);
+            applied.insert("precision".into(), json!(precision.name()));
+        }
         launch.staged = flags.staged || chosen["staged"].as_bool().unwrap_or(false);
         applied.insert("staged".into(), json!(launch.staged));
         report["applied"] = Value::Object(applied);
@@ -870,6 +892,27 @@ mod tests {
         });
         assert!(
             !streamed.staged && streamed.arguments.is_empty() && streamed.environment.is_empty()
+        );
+        // The width last applied with the page's switch is loaded again; --bits comes first.
+        let bf16 = Flags {
+            mlx_bits: Some(16),
+            ..Flags::default()
+        };
+        let kept = decide(&mac("Apple M2"), &bf16, &json!({}), &root, &|_| None);
+        assert_eq!(argument(&kept, "--bits"), Some("16"));
+        assert_eq!(kept.report["applied"]["precision"], "bf16");
+        assert!(summary(&kept.report).contains("language model bf16, staged"));
+        let given = Flags { bits: true, ..bf16 };
+        let flagged = decide(&mac("Apple M2"), &given, &json!({}), &root, &|_| None);
+        assert!(flagged.arguments.is_empty());
+        let unknown = Flags {
+            mlx_bits: Some(3),
+            ..Flags::default()
+        };
+        assert!(
+            decide(&mac("Apple M2"), &unknown, &json!({}), &root, &|_| None)
+                .arguments
+                .is_empty()
         );
     }
 

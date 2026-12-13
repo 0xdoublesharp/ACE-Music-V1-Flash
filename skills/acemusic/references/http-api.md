@@ -24,7 +24,7 @@ The service (`acemusic serve`, default `http://127.0.0.1:23765`) is what the pag
 | `POST /api/desktop` `{"close_to_tray": BOOL}` | Saves it to the settings file; the service is not restarted |
 | `GET /api/update` | `current` (this version), `auto` (check at start), `skipped` (a version the user skipped, or null), `checked` (whether this service has asked since it started); after a check also `latest`, `available`, `url` (the release page), `notes` and `error`. Does not reach the network |
 | `POST /api/update` `{"auto": BOOL, "skip": VERSION \| null, "check": true}` | Saves `auto` and `skip` to the settings file; with `check: true` asks GitHub for the newest release (the release's `latest.json`, else the latest-release API) and returns the new status |
-| `POST /api/model/initialize` `{"weight_bits": 4 \| 8 \| 16}` | Reloads the language model at another precision (MLX backend only; 202) |
+| `POST /api/model/initialize` `{"weight_bits": 4 \| 8 \| 16}` | Reloads the language model at another precision (MLX backend only; 202); the next start keeps it |
 
 ## Performance profile
 

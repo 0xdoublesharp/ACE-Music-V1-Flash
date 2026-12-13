@@ -119,13 +119,18 @@ $("bar-cover").onload=()=>{
 // An imported or edited score makes a new song instead (a cover), with the description and
 // lyrics in the form.
 let scoreShown=false;
+// The score shown was transcribed from the song's audio by SheetSage2.
+let scoreTranscribed=false;
 // The model wrote this song's score: an uploaded song's score is SheetSage2's, though its
-// options carry the default abc=true, and a retake has no model state to start from.
+// options carry the default abc=true, and a retake has no model state to start from. A
+// generated song whose model wrote no complete bar is transcribed too, and that score is not
+// a prefix of the model's own either.
 function modelScore() {
-  return Boolean(active?.options?.abc&&!active.options.upload);
+  return Boolean(active?.options?.abc&&!active.options.upload&&!scoreTranscribed);
 }
 function showScoreActions() {
   const own=active&&active.status==="complete"&&rawABC&&!score.edited;
+  if(scoreTranscribed) $("score-retake").disabled=true;
   $("score-audio").disabled=!modelReady||!(own||(score.edited&&score.source));
   $("song-score").disabled=!active||active.status!=="complete";
   showGenerate();
@@ -824,6 +829,7 @@ async function consume(event, version, token, replay=false) {
       const elapsed=Number.isFinite(event.last_music_elapsed)?event.last_music_elapsed:event.elapsed;
       timing("lm",label,{...event,elapsed});
     }
+    if (event.stage==="abc" && event.reason==="transcribed") scoreTranscribed=true;
     if (event.stage==="abc" && rawABC && ["stop","retained","given","transcribed"].includes(event.reason)) {
       requestScore(rawABC,true,token);
     }
@@ -945,6 +951,7 @@ function displayVersion(version, fresh=false) {
   $("cut").value=0;
   rawABC="";
   scoreShown=false;
+  scoreTranscribed=false;
   clearTimeout(scoreTimer); scoreTimer=undefined;
   scorePending=undefined;
   player.reset(); score.reset();
@@ -1451,6 +1458,7 @@ async function showSongScore() {
     const result=await songScore(id,showSongScore);
     if(!result||active?.id!==id) return;
     rawABC=result.abc;
+    if(result.source!=="song") scoreTranscribed=true;
     score.update(result.abc,true,false);
     $("score-panel").open=true;
     $("score-panel").scrollIntoView({behavior:"smooth",block:"start"});

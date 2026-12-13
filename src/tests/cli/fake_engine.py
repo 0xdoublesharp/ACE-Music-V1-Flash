@@ -152,6 +152,10 @@ for line in sys.stdin:
             threads.append(thread)
             thread.start()
             result = {"accepted": True}
+        elif op == "initialize":
+            bits = data["weight_bits"]
+            info["flash_precision"] = "BF16" if bits == 16 else f"{bits}-bit"
+            result = info
         elif op == "cancel":
             if data["id"] in active:
                 active[data["id"]].set()

@@ -152,7 +152,7 @@ Starts loading the models when `readiness` is `cold`. Replies `{"accepted": true
 
 ### `POST /api/model/initialize`
 
-`{"weight_bits": 4}` reloads the language model at 4, 8 or 16 bits. It works on the MLX backend, when no song is running or queued. The reply has status 202 and the body of `/api/info`; read `/api/info` until `readiness` is `ready` again.
+`{"weight_bits": 4}` reloads the language model at 4, 8 or 16 bits. It works on the MLX backend, when no song is running or queued. The reply has status 202 and the body of `/api/info`; read `/api/info` until `readiness` is `ready` again. The precision that loads is saved as `mlx_bits` in the settings file, and the next start loads it again unless `--bits` is given.
 
 ### `POST /api/shutdown`
 

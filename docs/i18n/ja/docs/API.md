@@ -160,7 +160,7 @@ with urllib.request.urlopen(f"{ACE}/api/sessions/{song['id']}/flac") as audio:
 
 ### `POST /api/model/initialize`
 
-`{"weight_bits": 4}` のように指定して、言語モデルを 4、8、16 ビットのいずれかで再読み込みします。MLX バックエンドで、生成中やキュー待ちの曲がない場合に使えます。レスポンスはステータス 202 で、ボディは `/api/info` と同じです。`readiness` が再び `ready` になるまで `/api/info` を取得してください。
+`{"weight_bits": 4}` のように指定して、言語モデルを 4、8、16 ビットのいずれかで再読み込みします。MLX バックエンドで、生成中やキュー待ちの曲がない場合に使えます。レスポンスはステータス 202 で、ボディは `/api/info` と同じです。`readiness` が再び `ready` になるまで `/api/info` を取得してください。読み込まれた精度は設定ファイルに `mlx_bits` として保存され、次回の起動でも `--bits` を指定しない限り同じ精度で読み込まれます。
 
 ### `POST /api/shutdown`
 

@@ -158,7 +158,7 @@ with urllib.request.urlopen(f"{ACE}/api/sessions/{song['id']}/flac") as audio:
 
 ### `POST /api/model/initialize`
 
-用 `{"weight_bits": 4}` 重新加载语言模型，可选择 4、8 或 16 位精度。此接口适用于 MLX 后端，且要求没有正在生成或排队的歌曲。响应状态码为 202，响应体与 `/api/info` 相同；持续读取 `/api/info`，直到 `readiness` 恢复为 `ready`。
+用 `{"weight_bits": 4}` 重新加载语言模型，可选择 4、8 或 16 位精度。此接口适用于 MLX 后端，且要求没有正在生成或排队的歌曲。响应状态码为 202，响应体与 `/api/info` 相同；持续读取 `/api/info`，直到 `readiness` 恢复为 `ready`。加载成功的精度会以 `mlx_bits` 保存在设置文件中，下次启动时除非指定 `--bits`，否则会再次加载该精度。
 
 ### `POST /api/shutdown`
 

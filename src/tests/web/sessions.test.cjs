@@ -171,3 +171,17 @@ test('history confirms deletion by ID without opening the orphan or clearing pla
   assert.deepEqual(deleted, [['delete_song', 'B']]);
   assert.equal(ctx.active.id, 'A');
 });
+
+test('Generate audio from a transcribed score makes a cover, not an ABC Retake', () => {
+  const ctx = vm.createContext({ active: null });
+  vm.runInContext(section('let scoreShown=false;', 'function showScoreActions('), ctx);
+  ctx.active = { options: { abc: true } };
+  assert.equal(ctx.modelScore(), true);
+  // An uploaded song's score is SheetSage2's.
+  ctx.active = { options: { abc: true, upload: 'song.flac' } };
+  assert.equal(ctx.modelScore(), false);
+  // So is a generated song's when its model wrote no complete bar.
+  ctx.active = { options: { abc: true } };
+  vm.runInContext('scoreTranscribed=true', ctx);
+  assert.equal(ctx.modelScore(), false);
+});

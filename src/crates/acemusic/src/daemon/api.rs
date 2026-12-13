@@ -566,9 +566,21 @@ fn dispatch(
             // 202: the reload is accepted at once; /api/info reports readiness as it changes.
             let reloading = app.clone();
             std::thread::spawn(move || {
-                if let Err(error) = reloading.engine().call("initialize", data) {
-                    eprintln!("Model initialization: {error:#}");
-                    reloading.info.lock().unwrap()["readiness"] = json!("failed");
+                match reloading.engine().call("initialize", data) {
+                    // The width that loaded is kept for the next start. A failed reload
+                    // restores the previous width, and that one is what is saved.
+                    Ok(info) => {
+                        if let Some(bits) = mlx_bits(&info["flash_precision"])
+                            && let Err(error) =
+                                acemusic::settings::merge(&json!({"mlx_bits": bits}))
+                        {
+                            eprintln!("Could not save the model precision: {error}");
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("Model initialization: {error:#}");
+                        reloading.info.lock().unwrap()["readiness"] = json!("failed");
+                    }
                 }
             });
             let mut reply = Reply::json(app.info()?)?;
@@ -578,6 +590,16 @@ fn dispatch(
         _ => return session_route(app, method, path, &query, &headers, body, data),
     };
     Reply::json(json)
+}
+
+/// The MLX width (`--bits`) of a precision the language model reports.
+fn mlx_bits(precision: &Value) -> Option<u8> {
+    match precision.as_str()? {
+        "BF16" => Some(16),
+        "8-bit" => Some(8),
+        "4-bit" => Some(4),
+        _ => None,
+    }
 }
 
 /// Session routes follow server.handler; model-only operations delegate to the executor.
