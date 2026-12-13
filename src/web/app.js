@@ -759,10 +759,18 @@ for(const [id,key] of [["song-caption","caption"],["song-lyrics","lyrics"]]) {
   });
 }
 
-async function consume(event, version, token) {
+// The states a song stays in until someone acts on it.
+const SETTLED=["complete","paused","stopped","failed"];
+
+// `replay` is true while the history of a song that was already settled when it was opened is
+// read back: its old statuses must not put it back into "running", which would keep Delete
+// and Stop disabled until every window of a long song had been downloaded again.
+async function consume(event, version, token, replay=false) {
   if (event.event==="status") {
-    version.status=event.status;
-    changeState(event.status);
+    if(!replay) {
+      version.status=event.status;
+      changeState(event.status);
+    }
     // A song that ended or paused before its first window was complete plays what it has.
     if (autoplay&&event.status!=="running"&&player.frontier>0) { autoplay=false; player.toggle(); }
     if (event.status==="complete"||event.status==="stopped") {
@@ -845,18 +853,20 @@ async function consume(event, version, token) {
   }
 }
 
-async function watch(version, token, cursor=0) {
+async function watch(version, token, cursor=0, replay=false) {
   try {
     while(token===epoch) {
       const data=await (await api(`/api/sessions/${version.id}/events?since=${cursor}`)).json();
+      // Someone resumed the song elsewhere: follow its statuses again.
+      if(replay && !SETTLED.includes(data.status)) { replay=false; changeState(data.status); }
       for(const event of data.events) {
         if(token!==epoch) return;
-        await consume(event,version,token);
+        await consume(event,version,token,replay);
         cursor=event.seq;
         version.cursor=cursor;
       }
       if(token!==epoch) return;
-      if (data.events.length<256 && ["complete","paused","stopped","failed"].includes(data.status)) {
+      if (data.events.length<256 && SETTLED.includes(data.status)) {
         changeState(data.status);
         loadHistory();
         break;
@@ -866,7 +876,7 @@ async function watch(version, token, cursor=0) {
   } catch(e) {
     if (token===epoch) {
       error(t("error.reconnect",{message:serverText(e.message)}));
-      setTimeout(()=>{if(token===epoch) watch(version,token,cursor);},1100);
+      setTimeout(()=>{if(token===epoch) watch(version,token,cursor,replay);},1100);
     }
   }
 }
@@ -878,7 +888,7 @@ function openVersion(version, fresh=false) {
   version.trackLoad=null;
   version.mix=["complete","stopped"].includes(version.status) ? "track" : "preview";
   displayVersion(version,fresh);
-  watch(version,epoch);
+  watch(version,epoch,0,SETTLED.includes(version.status));
 }
 
 // Opening a song and clearing a deleted song both retire the old player and event stream.
