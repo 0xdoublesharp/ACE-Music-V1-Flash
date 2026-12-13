@@ -37,7 +37,7 @@ and in Claude Code, `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`, then
 | `src/cpp/` | The C++ programs and model converters; `tools/acemusic-lm.cpp` is the language-model process and `tools/lm-report.h` its start-up report |
 | `skills/acemusic/` | The agent skill; `references/cli.md` is generated from the parser (see below) |
 
-- Tests: `cargo build --locked`, then `python -m unittest discover -s tests` (no models needed; some tests call `target/debug/acemusic`).
+- Tests: `cargo build --locked`, then `python -m unittest discover -s src/tests -t src` (no models needed; some tests call `target/debug/acemusic`).
 - Desktop builds: `python src/tools/build_desktop.py --debug --no-bundle`; requires the Tauri CLI and platform build dependencies. After staging the sidecar, run `cargo clippy --locked --manifest-path src/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` and `cargo test --locked --manifest-path src/desktop/src-tauri/Cargo.toml`. See `docs/desktop.md`. The default Cargo member remains the CLI.
 - Python installs do not build Rust. Native builds embed the matching Python sources and `uv.lock`; run `uv lock` after dependency changes. Never run managed runtime setup or real model acceptance merely to check desktop compilation; use the fake-uv tests.
 - After changing the command line's options, run `python src/tools/write_cli_reference.py`: it rewrites `skills/acemusic/references/cli.md` from the parser, and a test fails until it matches.
