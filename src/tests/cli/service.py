@@ -250,6 +250,11 @@ class NativeService(unittest.TestCase):
         self.wait(lambda: len(self.call("/api/info")["running"]) == 2)
         info = self.call("/api/info")
         self.assertEqual(len(info["queued"]), 2)
+        for waiting in info["queued"]:
+            self.assertEqual(
+                self.call(f"/api/sessions/{waiting}/events?since=0"),
+                {"status": "queued", "events": []},
+            )
         self.assertTrue((self.root / "audio/versions" / ids[0] / "session.json").is_file())
         self.assertFalse((self.root / "audio/service.sqlite3").exists())
         self.call(f"/api/sessions/{ids[0]}/pause", {})

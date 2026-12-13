@@ -269,7 +269,8 @@ impl Store {
             Some(sequence) => *sequence,
             None => Self::last_sequence(&path)?,
         };
-        let mut file = if events.is_empty() {
+        // A client can poll a queued song before the engine emits its first event.
+        let mut file = if events.is_empty() && self.sequences.contains_key(&job.id) {
             None
         } else {
             Some(OpenOptions::new().append(true).create(true).open(&path)?)
