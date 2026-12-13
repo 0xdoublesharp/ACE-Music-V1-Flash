@@ -457,13 +457,15 @@ class AceMusicFlashLoopLM(LMStages):
             top_k=chosen["top_k"],
             top_p=chosen["top_p"],
         )
-        # The window penalty and the score's text-only vocabulary are the two logits processors.
+        # The window penalty and the text stages' vocabulary limits are the two logits processors.
         extra = {}
         if chosen["window"]:
             extra.update(
                 ace_penalty=chosen["penalty"], ace_window=chosen["window"], ace_stage_history=history
             )
         if stage == "plan":
+            # As on MLX and C++: the plan may write any token but a music token.
+            extra.update(ace_vocab_block=[self.first, self.last])
             stops = contract.cot_stop_token_ids(self.tokenizer)
             params.update(stop_token_ids=sorted(stops), detokenize=False)
         elif stage == "abc":

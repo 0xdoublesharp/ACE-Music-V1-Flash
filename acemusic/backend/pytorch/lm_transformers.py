@@ -357,10 +357,16 @@ class AceMusicFlashTransformersLM(LMStages):
         self.masks = {}
 
     def mask(self, stage):
-        """Tokens the stage may emit, as a boolean row of forbidden ids."""
+        """Tokens the stage may emit, as a boolean row of forbidden ids.
+
+        As on MLX and C++: the plan may write any token but a music token (it ends with
+        ``</think>``, a control token above the text limit), the ABC stage only text.
+        """
         if stage not in self.masks:
             allowed = torch.ones(self.config.vocab_size, dtype=torch.bool)
-            if stage == "abc":
+            if stage == "plan":
+                allowed[self.first : self.last + 1] = False
+            elif stage == "abc":
                 allowed[self.text_limit :] = False
             elif stage == "music":
                 allowed[:] = False
@@ -372,8 +378,7 @@ class AceMusicFlashTransformersLM(LMStages):
 
     def pick(self, logits, stage, recipe, history, generator):
         """One token from the stage distribution: mask, window penalty, top-k, top-p."""
-        if stage != "plan":
-            logits = logits.masked_fill(self.mask(stage), float("-inf"))
+        logits = logits.masked_fill(self.mask(stage), float("-inf"))
         logits = penalize(logits, history, recipe["penalty"], recipe["window"])
         logits = logits / max(float(recipe["temperature"]), 1e-5)
         probs = torch.softmax(logits, dim=-1)
