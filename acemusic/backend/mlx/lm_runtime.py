@@ -104,8 +104,8 @@ class LoopLMRuntime:
         else:
             self.music_stage.leave()
             # ABC: the reference decoder's text limit. Think must stay able to emit </think>,
-            # a control token above that limit, so only the music tokens are masked there
-            # (the reference masks nothing in the plan stage).
+            # a control token above that limit, so only the music tokens are masked there,
+            # as on every other runtime (C++, vLLM, nano-vLLM, Transformers).
             self.model.set_head(block=(self.limit if stage == "abc" else self.first, self.last))
 
     def generate_one(self, stage, ids, limit, seed, recipe, draft, *, on_round=None, streamer=None, history=()):

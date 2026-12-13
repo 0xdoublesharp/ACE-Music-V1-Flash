@@ -134,13 +134,16 @@ class AceMusicFlashNanoVLLMLM(LMStages):
     def mask(self, stage):
         """Tokens a text stage may emit, as a boolean row of forbidden ids.
 
-        Only the ABC stage needs one: the plan stage scores the whole vocabulary and the
-        music stage scores just its own rows, which is the same restriction without paying
-        to mask 280 845 values every token.
+        As on MLX and C++: the plan may write any token but a music token (it ends with
+        ``</think>``, a control token above the text limit), the ABC stage only text. The
+        music stage needs none: its head scores just its own rows, which is the same
+        restriction without paying to mask 280 845 values every token.
         """
         if stage not in self.masks:
             allowed = torch.ones(self.config.vocab_size, dtype=torch.bool)
-            if stage == "abc":
+            if stage == "plan":
+                allowed[self.first : self.last + 1] = False
+            elif stage == "abc":
                 allowed[self.text_limit :] = False
             self.masks[stage] = (~allowed).to(self.runner.device)
         return self.masks[stage]
@@ -164,7 +167,7 @@ class AceMusicFlashNanoVLLMLM(LMStages):
         Returns a device scalar, so the caller can turn it into a token id and read that back
         in one round trip instead of stopping twice per token.
         """
-        if stage == "abc":
+        if stage != "music":
             logits = logits.masked_fill(self.mask(stage), float("-inf"))
         logits = self.penalize(logits, history, recipe["penalty"], recipe["window"])
         logits = logits / max(float(recipe["temperature"]), 1e-5)
