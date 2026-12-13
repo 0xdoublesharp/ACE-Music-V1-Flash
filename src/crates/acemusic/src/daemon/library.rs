@@ -302,11 +302,16 @@ impl App {
             } else if action == "delete_song" {
                 let id = string(&data["id"]);
                 let job = store.get(id)?;
-                // A finished member can still belong to a group that is draining.
-                if !matches!(
-                    job.status.as_str(),
-                    "complete" | "stopped" | "failed" | "paused"
-                ) || self.assigned_jobs.lock().unwrap().contains(&job.id)
+                // A finished member can still belong to a group that is draining. A queued song
+                // outside the queue was left by a restart, which never rebuilds the queue: it
+                // will not run, so it can go (#39).
+                let orphaned = job.status == "queued" && !job.enqueued;
+                if !(orphaned
+                    || matches!(
+                        job.status.as_str(),
+                        "complete" | "stopped" | "failed" | "paused"
+                    ))
+                    || self.assigned_jobs.lock().unwrap().contains(&job.id)
                 {
                     bail!("Wait until the song has finished");
                 }

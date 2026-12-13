@@ -140,6 +140,9 @@ class NativeService(unittest.TestCase):
         self.assertEqual(self.call("/api/info")["queued"], [])
         self.assertFalse(self.call("/api/info")["busy"])
         self.assertEqual(self.call("/api/sessions/" + running)["status"], "paused")
+        # It will never run, so it can be deleted (#39); a queued song in the queue cannot.
+        self.call("/api/library", {"action": "delete_song", "id": waiting})
+        self.assertNotIn(waiting, [song["id"] for song in self.call("/api/sessions")["sessions"]])
 
     def test_tunnel_reports_upstream_depth_and_keeps_settings_local(self):
         self.stop()
