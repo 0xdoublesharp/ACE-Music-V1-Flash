@@ -2,6 +2,7 @@
 
 import unittest
 
+from tools.build_desktop import local_mac_signing
 from tools.plan_desktop_ci import build_matrix, FULL
 
 
@@ -11,6 +12,14 @@ def pull_request(*paths):
 
 
 class DesktopCI(unittest.TestCase):
+    def test_ad_hoc_signing_only_for_local_mac_builds(self):
+        target = "aarch64-apple-darwin"
+        self.assertTrue(local_mac_signing(target, {}))
+        self.assertFalse(local_mac_signing("x86_64-unknown-linux-gnu", {}))
+        for key in ("CI", "APPLE_SIGNING_IDENTITY", "APPLE_CERTIFICATE", "TAURI_SIGNING_PRIVATE_KEY"):
+            with self.subTest(key=key):
+                self.assertFalse(local_mac_signing(target, {key: "configured"}))
+
     def test_docs_and_launcher(self):
         self.assertEqual(pull_request("README.md", "docs/site/index.html"), {})
         self.assertEqual(pull_request("src/desktop/launcher/strings.js"), {"linux": {"check-desktop"}})

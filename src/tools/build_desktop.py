@@ -14,6 +14,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def local_mac_signing(target, env):
+    """Seal local app bundles with an ad hoc signature unless signing is configured."""
+    return target.endswith("-apple-darwin") and not any(
+        env.get(key) for key in ("CI", "APPLE_SIGNING_IDENTITY", "APPLE_CERTIFICATE", "TAURI_SIGNING_PRIVATE_KEY")
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Rust target triple; defaults to the build host")
@@ -61,6 +68,9 @@ def main():
     if args.debug:
         # A debug client may read a test manifest from http://localhost (ACEMUSIC_UPDATE_URL).
         config["plugins"] = {"updater": {"dangerousInsecureTransportProtocol": True}}
+    if not args.no_bundle and local_mac_signing(target, os.environ):
+        # The linker signs the Mach-O binaries alone. Seal the resources and sidecar too.
+        config.setdefault("bundle", {})["macOS"] = {"signingIdentity": "-"}
     if bundles:
         command.extend(["--bundles", bundles])
     windows = {}
