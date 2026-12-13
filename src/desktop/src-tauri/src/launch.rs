@@ -78,6 +78,11 @@ impl Launcher {
     }
 
     pub fn probe(&self) -> Result<bool> {
+        Ok(self.running()?.is_some())
+    }
+
+    /// What the music service on the port reports about itself, or None when none listens.
+    fn running(&self) -> Result<Option<Value>> {
         // Whether anything listens is asked first and briefly: Windows takes about two
         // seconds to refuse a closed local port, which is not a service that hangs.
         let listening = self
@@ -89,7 +94,7 @@ impl Launcher {
                 std::net::TcpStream::connect_timeout(address, Duration::from_secs(1)).is_ok()
             });
         if !listening {
-            return Ok(false);
+            return Ok(None);
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
@@ -105,12 +110,12 @@ impl Launcher {
                 ) {
                     bail!("The selected port is occupied by an unrecognized service");
                 }
-                Ok(true)
+                Ok(Some(info))
             }
             Err(ureq::Error::Io(error))
                 if error.kind() == std::io::ErrorKind::ConnectionRefused =>
             {
-                Ok(false)
+                Ok(None)
             }
             Err(error) => Err(error).context("Could not check the local music service"),
         }
@@ -144,13 +149,24 @@ impl Launcher {
     }
 
     fn prepare(self: &Arc<Self>) -> Result<()> {
-        if self.probe()? {
+        let running = self.running()?;
+        if running
+            .as_ref()
+            .is_some_and(|info| info["readiness"] != "failed")
+        {
             self.line("Connected to the running service; reusing its models.");
             self.progress.lock().unwrap().ready = true;
             return Ok(());
         }
         if !self.cli.is_file() {
             bail!("Missing bundled acemusic program. Build the CLI before the desktop client.");
+        }
+        if running.is_some() {
+            // Its model processes ended (for example, one was closed in Task Manager) or its
+            // warmup failed. It cannot load the models again by itself but keeps the port,
+            // so stop it through its own shutdown path and start a fresh one.
+            self.line("The running service cannot load its models; restarting it…");
+            self.stop()?;
         }
         let python = acemusic::runtime::prepare_for_launch(|line| self.line(line))?;
         self.line("Starting the resident service…");
@@ -353,6 +369,20 @@ mod tests {
         // A service found running belongs to whoever started it: closing leaves it alone.
         assert!(launcher.started.lock().unwrap().is_none());
         assert!(!launcher.owns_service());
+    }
+
+    #[test]
+    fn a_failed_service_is_replaced_rather_than_reused() {
+        let launcher = fixture(r#"{"readiness":"failed"}"#);
+        // The fixture has no CLI to stop and restart it with; it must not be reused.
+        let error = launcher.prepare().unwrap_err().to_string();
+        assert!(
+            error.contains("Missing bundled acemusic program"),
+            "{error}"
+        );
+        let progress = launcher.progress.lock().unwrap();
+        assert!(!progress.ready);
+        assert!(!progress.lines.iter().any(|line| line.contains("reusing")));
     }
 
     #[test]

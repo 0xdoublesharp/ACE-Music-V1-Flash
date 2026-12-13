@@ -258,7 +258,7 @@ impl Service {
         if crate::interrupted() {
             bail!(crate::Interrupted);
         }
-        let _launch_lock = if local && self.startup_info()?.is_none() {
+        let _launch_lock = if local && replaceable(self.startup_info()?.as_ref(), profile) {
             let path = log_path().with_file_name(format!(
                 "start-{}.lock",
                 url.port().unwrap_or(acemusic::address::DEFAULT_PORT)
@@ -291,6 +291,16 @@ impl Service {
             None
         };
         let mut info = self.startup_info()?;
+        if local && info.is_some() && replaceable(info.as_ref(), profile) {
+            // Its model processes ended (for example, one was closed in Task Manager) or its
+            // warmup failed: it cannot load models again by itself, but it still holds the
+            // port. Stop it through its own shutdown path and start a fresh one in its place.
+            if !quiet {
+                eprintln!("The running service cannot load its models; restarting it…");
+            }
+            self.stop_failed()?;
+            info = None;
+        }
         let mut child = None;
         if info.is_none() {
             let url = Url::parse(&self.host)?;
@@ -430,6 +440,30 @@ impl Service {
         }
     }
 
+    /// Stop a service found in the failed state and wait until its port is free.
+    fn stop_failed(&self) -> Result<()> {
+        if !self
+            .request_shutdown()
+            .context("Could not stop the failed service")?
+        {
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < deadline {
+            if crate::interrupted() {
+                bail!(crate::Interrupted);
+            }
+            if self.shutdown_complete()? {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        bail!(
+            "The failed service at {} did not stop within 45 seconds; use `acemusic service stop`",
+            self.host
+        )
+    }
+
     /// Compare only explicit options. Older servers cannot confirm these options,
     /// so report that limitation instead of silently ignoring the user's request.
     fn check_launch_options(&self, options: &Value) -> Result<()> {
@@ -557,6 +591,13 @@ fn keep_standard_handles() {
     }
 }
 
+/// Whether a local start should launch a service: none answers, or the one that answers
+/// has failed. A failed service cannot recover its models without a restart, so leaving it
+/// in place would hold the port forever. A benchmark inspects a failed service instead.
+fn replaceable(info: Option<&Value>, profile: bool) -> bool {
+    info.is_none_or(|info| !profile && info["readiness"] == "failed")
+}
+
 /// The reason the model executor wrote for its last failed warmup, from the service log
 /// a started service writes to, so the terminal shows it instead of only the log's path.
 fn warmup_failure() -> Option<String> {
@@ -650,8 +691,24 @@ pub fn python_command() -> Command {
 
 #[cfg(test)]
 mod tests {
-    use super::connection_refused;
+    use super::{connection_refused, replaceable};
+    use serde_json::json;
     use std::io;
+
+    #[test]
+    fn only_an_absent_or_failed_service_is_replaced() {
+        assert!(replaceable(None, false));
+        assert!(replaceable(None, true));
+        assert!(replaceable(Some(&json!({"readiness":"failed"})), false));
+        // A benchmark reports on the failed service rather than restarting it.
+        assert!(!replaceable(Some(&json!({"readiness":"failed"})), true));
+        for readiness in ["cold", "warming", "ready", "profiling"] {
+            assert!(!replaceable(
+                Some(&json!({ "readiness": readiness })),
+                false
+            ));
+        }
+    }
 
     #[test]
     fn shutdown_does_not_treat_network_failures_as_exit() {
