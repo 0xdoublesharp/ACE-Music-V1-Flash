@@ -6,6 +6,16 @@ import unittest
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
 
 
+def have_transformers():
+    """Transformers at the project's floor (pyproject: >=5.20); older caches lack Qwen3.5's state."""
+    if importlib.util.find_spec("transformers") is None:
+        return False
+    from importlib.metadata import version
+
+    major, minor = (int(part) for part in version("transformers").split(".")[:2])
+    return (major, minor) >= (5, 20)
+
+
 @unittest.skipUnless(HAVE_TORCH, "torch is not installed")
 class TransformersSampling(unittest.TestCase):
     """The released top-k / top-p rule and the window repetition penalty."""
@@ -45,6 +55,63 @@ class TransformersSampling(unittest.TestCase):
 
         logits = torch.tensor([1.0, -1.0])
         self.assertIs(self.rules.penalize(logits, [0, 1], penalty=1.0, window=100), logits)
+
+
+@unittest.skipUnless(HAVE_TORCH, "torch is not installed")
+class TransformersCacheKeyword(unittest.TestCase):
+    """The decode cache reaches the model under the name the installed Transformers knows."""
+
+    def setUp(self):
+        from acemusic.backend.pytorch import lm_transformers
+
+        self.rules = lm_transformers
+
+    def test_the_name_follows_the_signature(self):
+        def old(input_ids=None, past_key_values=None, **kwargs):
+            pass
+
+        def new(input_ids=None, cache=None, **kwargs):
+            pass
+
+        def neither(input_ids=None, **kwargs):
+            pass
+
+        self.assertEqual(self.rules.cache_keyword(old), "past_key_values")
+        self.assertEqual(self.rules.cache_keyword(new), "cache")
+        with self.assertRaises(TypeError):
+            self.rules.cache_keyword(neither)
+
+    @unittest.skipUnless(have_transformers(), "transformers 5.20 or later is not installed")
+    def test_cached_decoding_matches_a_full_forward(self):
+        """Issue #28: under the wrong name every token after the prompt lost its context."""
+        import torch
+        from transformers import DynamicCache, Qwen3_5ForCausalLM, Qwen3_5TextConfig
+
+        torch.manual_seed(0)
+        config = Qwen3_5TextConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            layer_types=["linear_attention", "full_attention"],
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=16,
+            linear_num_key_heads=2,
+            linear_num_value_heads=2,
+            linear_key_head_dim=8,
+            linear_value_head_dim=8,
+        )
+        model = Qwen3_5ForCausalLM(config).eval()
+        ids = torch.randint(0, config.vocab_size, (1, 9))
+        name = self.rules.cache_keyword(model.forward)
+        with torch.inference_mode():
+            full = model(input_ids=ids).logits[0, -4:]
+            cache = DynamicCache(config=config)
+            cached = {name: cache, "use_cache": True, "logits_to_keep": 1}
+            steps = [model(input_ids=ids[:, :6], **cached).logits[0, -1]]
+            steps += [model(input_ids=ids[:, index : index + 1], **cached).logits[0, -1] for index in range(6, 9)]
+        torch.testing.assert_close(torch.stack(steps), full, rtol=1e-4, atol=1e-4)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ speed one: it decodes with no batching and no speculative draft model.
 """
 
 import argparse
+import inspect
 import json
 import math
 from pathlib import Path
@@ -113,7 +114,7 @@ class Boundary(nn.Module):
         self.loop = loop
         self.first = first
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None, cache=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None, **kwargs):
         loop = self.loop
         if self.first:
             loop.write = (hidden_states @ loop.projection.T) * loop.scale
@@ -130,7 +131,6 @@ class Boundary(nn.Module):
             position_embeddings=position_embeddings,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            cache=cache,
             **kwargs,
         )
 
@@ -261,6 +261,21 @@ def _apply_penalty(logits, tokens, factors):
     return out.index_put((rows,), torch.where(values < 0, values * factor, values / factor))
 
 
+def cache_keyword(forward):
+    """The keyword ``forward`` takes its cache under.
+
+    Transformers renamed ``past_key_values`` to ``cache`` in 5.24, and the lock file pins 5.20.
+    A keyword the model does not know is swallowed by its ``**kwargs``: the model then builds a
+    fresh cache on every call, so each token after the prompt is predicted with no context.
+    """
+    parameters = inspect.signature(forward).parameters
+    if "cache" in parameters:
+        return "cache"
+    if "past_key_values" in parameters:
+        return "past_key_values"
+    raise TypeError(f"{forward.__qualname__} takes neither `cache` nor `past_key_values`")
+
+
 def _positions(size, device):
     """A cached ``arange``: the scored rows of a stage do not change between tokens."""
     key = (size, str(device))
@@ -338,6 +353,7 @@ class AceMusicFlashTransformersLM(LMStages):
             self.device,
             self.context,
         )
+        self.cache_keyword = cache_keyword(self.model.forward)
         self.masks = {}
 
     def mask(self, stage):
@@ -379,11 +395,12 @@ class AceMusicFlashTransformersLM(LMStages):
         generator = torch.Generator(device=self.device).manual_seed(int(seed))
         cache = DynamicCache(config=self.config)
         tokens = torch.tensor([prefix], dtype=torch.long, device=self.device)
+        cached = {self.cache_keyword: cache, "use_cache": True, "logits_to_keep": 1}
         prefill_started = perf_counter()
         with torch.inference_mode():
             # Only the last position is sampled: the output head is the whole 1 GiB embedding
             # table, so asking for every prompt position would cost `seq * vocab` logits.
-            logits = self.model(input_ids=tokens, cache=cache, use_cache=True, logits_to_keep=1).logits[0, -1].float()
+            logits = self.model(input_ids=tokens, **cached).logits[0, -1].float()
             prefill = perf_counter() - prefill_started
             log.info(
                 "stage {}: prefilled {} tokens in {:.2f} s ({:.1f} tok/s), {} tokens to generate",
@@ -423,9 +440,7 @@ class AceMusicFlashTransformersLM(LMStages):
                             return "stop", token
                 if index + 1 < remaining:
                     step = torch.tensor([[token]], dtype=torch.long, device=self.device)
-                    logits = (
-                        self.model(input_ids=step, cache=cache, use_cache=True, logits_to_keep=1).logits[0, -1].float()
-                    )
+                    logits = self.model(input_ids=step, **cached).logits[0, -1].float()
         return "length", None
 
     def close(self):
