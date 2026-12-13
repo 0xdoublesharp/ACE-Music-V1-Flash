@@ -1,4 +1,5 @@
 //! DS sidecars extend workspaces without changing portable ACE session files.
+mod studio;
 use super::{App, api::Reply, new_id, store::Store, voicebox};
 use anyhow::{Context, Result, ensure};
 use axum::{body::Bytes, http::HeaderMap};
@@ -10,6 +11,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
+pub(super) use studio::{separate, waveform};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +32,30 @@ struct Cue {
     track: Bus,
     #[serde(default)]
     muted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    automation: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<Patch>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    part: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Patch {
+    song: String,
+    start: f64,
+    end: f64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Effects {
+    low: f64,
+    mid: f64,
+    high: f64,
+    compression: f64,
+    room: f64,
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +76,10 @@ struct Mix {
     master: f64,
     duck: f64,
     protect: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    effects: BTreeMap<String, Effects>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ceiling: Option<f64>,
 }
 
 impl Default for Mix {
@@ -61,6 +91,8 @@ impl Default for Mix {
             master: 0.,
             duck: 0.,
             protect: true,
+            effects: BTreeMap::new(),
+            ceiling: None,
         }
     }
 }
@@ -75,6 +107,8 @@ struct Project {
     cues: Vec<Cue>,
     #[serde(default)]
     mix: Mix,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fps: Option<String>,
     draft: BTreeMap<String, String>,
 }
 
@@ -121,6 +155,31 @@ impl Project {
         );
         let mix = &self.mix;
         ensure!(
+            matches!(
+                self.fps.as_deref(),
+                None | Some(
+                    "24000/1001" | "24" | "25" | "30000/1001" | "30" | "50" | "60000/1001" | "60"
+                )
+            ),
+            "Unsupported frame rate"
+        );
+        ensure!(
+            mix.ceiling.is_none_or(|peak| (-12.0..=0.).contains(&peak)),
+            "Check master ceiling"
+        );
+        for (bus, fx) in &mix.effects {
+            ensure!(
+                matches!(bus.as_str(), "music" | "voice" | "sfx")
+                    && [fx.low, fx.mid, fx.high]
+                        .iter()
+                        .all(|db| (-12.0..=12.).contains(db))
+                    && [fx.compression, fx.room]
+                        .iter()
+                        .all(|amount| (0.0..=100.).contains(amount)),
+                "Check track processing"
+            );
+        }
+        ensure!(
             [mix.music, mix.voice, mix.sfx, mix.master]
                 .iter()
                 .all(|gain| (-60.0..=12.0).contains(gain))
@@ -129,6 +188,34 @@ impl Project {
         );
         let mut ids = HashSet::new();
         for cue in &self.cues {
+            ensure!(
+                matches!(cue.part.as_str(), "" | "vocals" | "instrumental"),
+                "Check the separated track"
+            );
+            ensure!(
+                cue.automation.len() <= 128
+                    && cue
+                        .automation
+                        .iter()
+                        .all(|[at, db]| (0.0..=cue.length).contains(at)
+                            && (-60.0..=12.).contains(db))
+                    && cue
+                        .automation
+                        .windows(2)
+                        .all(|pair| samples(pair[0][0]) < samples(pair[1][0])),
+                "Check cue volume points"
+            );
+            if let Some(patch) = &cue.patch {
+                ensure!(
+                    super::valid_id(&patch.song)
+                        && patch.start >= 0.
+                        && patch.end <= cue.length
+                        && patch.end - patch.start >= 0.079999
+                        && !cue.song.is_empty()
+                        && cue.part.is_empty(),
+                    "Check the replacement range"
+                );
+            }
             ensure!(
                 !cue.id.is_empty() && cue.id.len() <= 64 && ids.insert(&cue.id),
                 "Invalid or repeated cue ID"
@@ -212,6 +299,19 @@ struct Source {
 }
 
 type Sources = BTreeMap<String, Source>;
+impl Source {
+    fn from_metadata(meta: fs::Metadata) -> Result<Self> {
+        Ok(Self {
+            length: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            },
+        })
+    }
+}
 struct Audition {
     created: Instant,
     plan: Value,
@@ -221,7 +321,10 @@ struct Audition {
 }
 fn sources(root: &Path, clips: &[Value]) -> Result<Sources> {
     let mut result = Sources::new();
-    for clip in clips {
+    for clip in clips
+        .iter()
+        .flat_map(|item| std::iter::once(item).chain(item.get("patch")))
+    {
         let song = clip["song"].as_str().context("Missing take")?;
         if !result.contains_key(song) {
             let meta = fs::metadata(root.join(song).join("audio.f32"))
@@ -230,18 +333,16 @@ fn sources(root: &Path, clips: &[Value]) -> Result<Sources> {
                 Some(meta.len()) == clip["samples"].as_u64().and_then(|n| n.checked_mul(8)),
                 "The recording changed. Refresh the project."
             );
-            result.insert(
-                song.to_owned(),
-                Source {
-                    length: meta.len(),
-                    modified: meta.modified()?,
-                    #[cfg(unix)]
-                    identity: {
-                        use std::os::unix::fs::MetadataExt;
-                        (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-                    },
-                },
+            result.insert(song.to_owned(), Source::from_metadata(meta)?);
+        }
+        if clip["part"].as_str().is_some_and(|part| !part.is_empty()) {
+            let meta = fs::metadata(root.join(song).join("ds-vocals.f32"))
+                .context("Separate vocals again")?;
+            ensure!(
+                meta.len() == result[song].length && meta.modified()? >= result[song].modified,
+                "Separate vocals again"
             );
+            result.insert(format!("{song}/vocals"), Source::from_metadata(meta)?);
         }
     }
     Ok(result)
@@ -342,11 +443,26 @@ pub(super) fn render(app: &App, workspace: &str, data: &Value, output: Output) -
                 start + length <= 48000 * 1800,
                 "Export timelines longer than 30 minutes one cue at a time"
             );
-            clips.push(json!({
+            let mut clip = json!({
                 "song":job.id, "samples":job.samples, "name":cue.name,
                 "start":start, "length":length, "level":cue.level, "fade":samples(cue.fade),
-                "offset":offset, "pan":cue.pan, "track":cue.track
-            }));
+                "offset":offset, "pan":cue.pan, "track":cue.track, "part":cue.part,
+                "automation":cue.automation.iter().map(|[at,db]|(samples(*at),db)).collect::<Vec<_>>()
+            });
+            if let Some(patch) = &cue.patch {
+                let take = store
+                    .job(&patch.song)
+                    .context("Choose a replacement take")?;
+                let (a, b) = (samples(patch.start), samples(patch.end));
+                ensure!(
+                    take.song["workspace"] == workspace
+                        && matches!(take.status.as_str(), "complete" | "stopped")
+                        && take.samples >= b - a,
+                    "The replacement must be a finished take long enough for this section"
+                );
+                clip["patch"] = json!({"song":take.id,"samples":take.samples,"start":a,"end":b});
+            }
+            clips.push(clip);
             if send {
                 ensure!(
                     cue.track == Bus::Music && !cue.muted,

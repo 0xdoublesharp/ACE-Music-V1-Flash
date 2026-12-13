@@ -6,6 +6,8 @@ import {savePrompt, setupPrompts} from "/prompts.js";
 import {setupProfile} from "/profile.js";
 
 import {setupProjects} from "/projects.js";
+import {setupArrange} from "/arrange.js";
+import {setupProduction} from "/production.js";
 import {dsText} from "/ds-locale.js";
 import {analyzeLyrics,replaceSection} from "/songcraft.js";
 
@@ -1599,6 +1601,7 @@ function renderText() {
 }
 $("language").onchange=()=>{ setLanguage($("language").value); renderText(); };
 const projects=setupProjects({
+  setupArrange,setupProduction,refreshLibrary:loadHistory,
   $,api,label:key=>key.startsWith("library.")?t(key):ds(key),
   active:()=>active && {...active,readySeconds:player.frontier},
   library:()=>collections,workspaceName,changeWorkspace:switchProject,createProject,

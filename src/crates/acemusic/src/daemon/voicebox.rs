@@ -167,6 +167,84 @@ pub(super) fn projects() -> Result<Value> {
     Ok(serde_json::to_value(Studio::connect(PORT)?.list()?)?)
 }
 
+// Only pass the narration and its timing to the local editor. Never send
+// Voicebox paths, history, job requests or unrelated tracks to the page.
+fn narration(project: &Value) -> Result<Value> {
+    let doc = &project["document"];
+    let rate = doc["sample_rate"]
+        .as_u64()
+        .filter(|x| *x > 0)
+        .context("Missing sample rate")?;
+    let assets = project["assets"]
+        .as_array()
+        .context("Missing audio list")?
+        .iter()
+        .filter_map(|asset| Some((asset["id"].as_str()?, asset)))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut bounds = std::collections::HashMap::<&str, (u64, u64)>::new();
+    for clip in doc["clips"].as_array().context("Missing timeline")? {
+        let Some(id) = clip["passage_id"].as_str() else {
+            continue;
+        };
+        let asset = assets
+            .get(clip["asset_id"].as_str().unwrap_or_default())
+            .context("Missing narration recording")?;
+        let frames = asset["frames"].as_u64().context("Missing audio length")?;
+        let hz = asset["sample_rate"]
+            .as_u64()
+            .filter(|x| *x > 0)
+            .context("Missing recording rate")?;
+        let length = (frames as f64 * rate as f64 / hz as f64).round() as u64;
+        let start = clip["start_sample"]
+            .as_u64()
+            .context("Missing clip position")?;
+        let duration = length
+            .checked_sub(clip["trim_start_sample"].as_u64().unwrap_or_default())
+            .and_then(|v| v.checked_sub(clip["trim_end_sample"].as_u64().unwrap_or_default()))
+            .context("Invalid trim")?;
+        let end = start
+            .checked_add(duration)
+            .context("Invalid narration length")?;
+        bounds
+            .entry(id)
+            .and_modify(|p| *p = (p.0.min(start), p.1.max(end)))
+            .or_insert((start, end));
+    }
+    let mut items = Vec::new();
+    for passage in doc["passages"].as_array().context("Missing passages")? {
+        let mut item = json!({"text":passage["text"], "chapter":passage["chapter"]});
+        if let Some(&(a, b)) = bounds.get(passage["id"].as_str().unwrap_or_default()) {
+            item["start"] = json!(a as f64 / rate as f64);
+            item["end"] = json!(b as f64 / rate as f64);
+        }
+        items.push(item);
+    }
+    ensure!(
+        !items.is_empty(),
+        "Add a script to this Voicebox DS project first."
+    );
+    Ok(json!({"passages":items,"revision":project["revision"]}))
+}
+
+pub(super) fn score(project: &str) -> Result<Value> {
+    read_score(project, PORT)
+}
+
+fn read_score(project: &str, port: u16) -> Result<Value> {
+    ensure!(
+        Uuid::try_parse(project).is_ok_and(|id| id.to_string() == project),
+        "Choose a Voicebox DS project."
+    );
+    let studio = Studio::connect(port)?;
+    let response = studio
+        .agent
+        .get(format!("{}/{project}?compact=true", studio.projects_url))
+        .call()?;
+    let doc: Value = read_reply(response)?;
+    ensure!(doc["id"] == project, "Unexpected Voicebox DS project.");
+    narration(&doc)
+}
+
 pub(super) fn send(data: &Value, wav: &Path) -> Result<Value> {
     Studio::connect(PORT)?.send(data, wav)
 }
@@ -180,6 +258,21 @@ mod tests {
 
     const ID: &str = "cab1cb04-a7e7-4cb3-81b6-11c02732865c";
     const HEALTH: &str = "200 OK\r\nX-Voicebox-Application: com.doublesharp.voicebox.ds";
+
+    #[test]
+    fn score_uses_exact_trimmed_bounds_and_only_narration() -> Result<()> {
+        let result = narration(&json!({"revision":3,"document":{"sample_rate":48000,
+            "passages":[{"id":"x","text":"Rain","chapter":"Opening","private":"notes"},{"id":"y","text":"Snow"}],
+            "clips":[{"passage_id":"x","asset_id":"a","start_sample":48000,"trim_start_sample":4000,"trim_end_sample":8000},
+            {"passage_id":"x","asset_id":"a","start_sample":0},{"passage_id":null,"asset_id":"b"}]},
+            "assets":[{"id":"a","sample_rate":44100,"frames":44100}]}))?;
+        assert_eq!(
+            result["passages"][0],
+            json!({"text":"Rain","chapter":"Opening","start":0.0,"end":1.75})
+        );
+        assert!(result["passages"][1].get("start").is_none());
+        Ok(())
+    }
 
     fn project(revision: u64) -> Value {
         json!({"id":ID, "name":"Book", "revision":revision, "client_label":"Private"})
@@ -218,6 +311,27 @@ mod tests {
             requests
         });
         (port, handle)
+    }
+
+    #[test]
+    fn reads_a_compact_authenticated_local_project_without_mutating_it() -> Result<()> {
+        let (port, handle) = mock(vec![
+            (HEALTH, json!({})),
+            (
+                "200 OK",
+                json!({"id":ID,"document":{"sample_rate":48000,
+                "passages":[{"id":"x","text":"Early morning"}],"clips":[]},"assets":[]}),
+            ),
+        ]);
+        assert!(read_score("../", port).is_err());
+        assert_eq!(
+            read_score(ID, port)?["passages"][0]["text"],
+            "Early morning"
+        );
+        let requests = handle.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].starts_with(&format!("GET /studio/v1/projects/{ID}?compact=true ")));
+        Ok(())
     }
 
     #[test]

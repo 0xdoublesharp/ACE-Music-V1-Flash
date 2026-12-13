@@ -1,5 +1,6 @@
 """Mix project cues on an absolute 48 kHz timeline with bounded working memory."""
 
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import lru_cache
@@ -14,6 +15,7 @@ import numpy as np
 import soundfile
 
 from .audio_output import BLOCK, CONTEXT, RATE, committed_pcm, processed_range, recording_gain
+from .effects import BusEffects
 
 BUSES = ("music", "voice", "sfx")
 CEILING = 10 ** (-1 / 20)
@@ -28,6 +30,9 @@ class Clip:
     offset: int
     fade: int
     balance: np.ndarray
+    part: str
+    automation: list
+    patch: dict | None
 
 
 def _clip(root, cue, mix):
@@ -42,7 +47,43 @@ def _clip(root, cue, mix):
     pan = cue.get("pan", 0)
     # Stereo balance preserves both channels at center, muting the far side at the extremes.
     balance = np.float32(gain) * np.array([min(1, 1 - pan), min(1, 1 + pan)], dtype=np.float32)
-    return Clip((song, frames), BUSES.index(track), start, start + length, offset, cue["fade"], balance)
+    return Clip(
+        (song, frames),
+        BUSES.index(track),
+        start,
+        start + length,
+        offset,
+        cue["fade"],
+        balance,
+        cue.get("part", ""),
+        cue.get("automation", []),
+        cue.get("patch"),
+    )
+
+
+def overlap(position, size, a, b):
+    """Destination offset, replacement offset, count. See verification/studio/Timeline.lean."""
+    left, right = max(position, a), min(position + size, b)
+    if left >= right:
+        return None
+    return left - position, left - a, right - left
+
+
+def _punch(samples, replacement, position, patch):
+    """Crossfade inside a selected interval, leaving every other sample alone."""
+    a, b = patch["start"], patch["end"]
+    span = overlap(position, len(samples), a, b)
+    if span is None:
+        return
+    dst, src, count = span
+    take = replacement((patch["song"], patch["samples"]), src, src + count)
+    indices = np.arange(a + src, a + src + count)
+    ramp = np.minimum(indices - a, b - 1 - indices) / min(RATE // 40, (b - a) // 2)
+    weight = np.sin(np.minimum(ramp, 1) * np.pi / 2)[:, None] ** 2
+    out = samples[dst : dst + count]
+    out *= 1 - weight
+    if take is not None:
+        out += take * weight
 
 
 def _blocks(root, clips, length):
@@ -55,6 +96,49 @@ def _blocks(root, clips, length):
             raise ValueError("The recording changed. Refresh the project.")
         return audio, recording_gain(path, audio)
 
+    # Align to source time, independent of cue positions and render block edges.
+    # At 48 kHz 16 stereo float tiles cost at most 6 MiB. Never modify a
+    # shared tile, and never pin a recording between renders.
+    uses = Counter(clip.source for clip in clips)
+    uses.update((c.patch["song"], c.patch["samples"]) for c in clips if c.patch)
+    tile_size = min(BLOCK, RATE)
+
+    @lru_cache(maxsize=4)
+    def vocals(key):
+        audio = committed_pcm(root / key[0] / "ds-vocals.f32")
+        if len(audio) != key[1]:
+            raise ValueError("Separate vocals again.")
+        return audio
+
+    @lru_cache(maxsize=1)
+    def vocal_range(key, begin, end):
+        # Match the gain of the original. The complementary part is formed
+        # after listening processing, so the two buses null against the take.
+        return processed_range(vocals(key), begin, end, source(*key)[1])
+
+    def process(key, begin, end):
+        audio, gain = source(*key)
+        if not np.any(audio[max(0, begin - CONTEXT) : end + CONTEXT]):
+            return None
+        return processed_range(audio, begin, end, gain)
+
+    tile = lru_cache(maxsize=16)(process)
+
+    def read(key, begin, end):
+        if uses[key] < 2:
+            return process(key, begin, end)
+        result = None
+        for start in range(begin // tile_size * tile_size, end, tile_size):
+            # The two edge tiles may be partial. Tiny edits should not process
+            # a full second of unused material just to fill the cache.
+            a, b = max(start, begin), min(start + tile_size, end)
+            chunk = tile(key, a, b)
+            if chunk is not None:
+                if result is None:
+                    result = np.zeros((end - begin, 2), dtype=np.float32)
+                result[a - begin : b - begin] = chunk
+        return result
+
     for block in range(0, length, BLOCK):
         stop = min(block + BLOCK, length)
         buses = np.zeros((len(BUSES), stop - block, 2), dtype=np.float32)
@@ -62,13 +146,25 @@ def _blocks(root, clips, length):
             left, right = max(clip.start, block), min(clip.end, stop)
             if left >= right:
                 continue
-            audio, gain = source(*clip.source)
             begin = clip.offset + left - clip.start
             end = begin + right - left
-            # Include the resampler tails when skipping a silent source range.
-            if not np.any(audio[max(0, begin - CONTEXT) : end + CONTEXT]):
+            samples = None if clip.part == "vocals" else read(clip.source, begin, end)
+            if samples is None and (clip.patch or clip.part):
+                samples = np.zeros((end - begin, 2), dtype=np.float32)
+            if samples is None:
                 continue
-            samples = processed_range(audio, begin, end, gain)
+            if clip.part:
+                vocal = vocal_range(clip.source, begin, end)
+                if clip.part == "vocals":
+                    samples[:] = vocal
+                else:
+                    samples -= vocal
+            if clip.patch:
+                _punch(samples, read, left - clip.start, clip.patch)
+            if clip.automation:
+                points, levels = zip(*clip.automation)
+                db = np.interp(np.arange(left, right) - clip.start, points, levels)
+                samples *= np.power(10, db / 20)[:, None]
             if clip.fade:
                 index = np.arange(left, right)
                 envelope = np.minimum(np.minimum(index - clip.start, clip.end - 1 - index) / clip.fade, 1)
@@ -163,6 +259,11 @@ def render(root: Path, cues, destination: Path, mix=None, stem=""):
     length = max(clip.end for clip in clips)
     blocks = _blocks(root, clips, length)
     active = sorted({clip.bus for clip in clips})
+    effects = {}
+    for index in active:
+        settings = mix.get("effects", {}).get(BUSES[index], {})
+        if any(settings.values()):
+            effects[index] = BusEffects(settings)
     if mix.get("duck", 0) and 0 in active and 1 in active:
         blocks = _ducked(blocks, mix["duck"])
 
@@ -179,6 +280,8 @@ def render(root: Path, cues, destination: Path, mix=None, stem=""):
         else:
             output = files.enter_context(_wav(destination))
         for buses in blocks:
+            for index, effect in effects.items():
+                buses[index] = effect.process(buses[index])
             buses *= master
             full = buses.sum(axis=0)
             samples = full if selected is None else buses[selected]
@@ -199,7 +302,8 @@ def render(root: Path, cues, destination: Path, mix=None, stem=""):
             else:
                 output.write(samples.clip(-1, 1))
 
-        scale = min(1.0, CEILING / common_peak) if common_peak else 1.0
+        ceiling = 10 ** (mix["ceiling"] / 20) if "ceiling" in mix else CEILING
+        scale = min(1.0, ceiling / common_peak) if common_peak else 1.0
         if bundle:
             _bundle(staged, destination, scale)
         elif protect:

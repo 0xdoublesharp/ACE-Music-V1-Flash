@@ -76,7 +76,7 @@ class Element extends EventTarget {
 }
 
 // Exercise the actual form listeners and project picker with delayed JSON responses.
-function page(t, {read = () => project(), write, song, history, render} = {}) {
+function page(t, {read = () => project(), write, song, history, render, voicebox, setupProduction, compose} = {}) {
   const elements = new Map(), reads = [], writes = [], renders = [], downloads = [];
   function $(id) {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -96,9 +96,13 @@ function page(t, {read = () => project(), write, song, history, render} = {}) {
   $('writer-mode').value = 'song';
   const workspaces = ['default', 'book', 'video'].map(id => ({id, name:id.toUpperCase()}));
   const projects = setupProjects({
+    setupProduction, compose,
     $, label:key => key, library:() => ({workspaces}), workspaceName:w => w.name,
     changeWorkspace:id => projects.open(id), refreshWriter() {}, active:() => song, stopAudio() {},
     async api(path, data) {
+      if (voicebox && (path==='/api/ds/voicebox'||path.startsWith('/api/ds/send?'))) {
+        return {json:async()=>voicebox(path,data)};
+      }
       if (path.startsWith('/api/sessions?')) {
         const params = new URLSearchParams(path.split('?')[1]);
         return {json:() => history?.(params.get('workspace'), +params.get('offset')) ?? {sessions:[]}};
@@ -121,6 +125,56 @@ function page(t, {read = () => project(), write, song, history, render} = {}) {
   });
   return {$, projects, reads, writes, renders, downloads};
 }
+
+test('a confirmed handoff uses the current cue and advances the Voicebox revision only on success',async t=>{
+  const song={id:'b'.repeat(32),status:'complete',readySeconds:9,song:{workspace:'book',title:'Intro'}};
+  const calls=[];
+  const {$,projects}=page(t,{song,voicebox(path,data){
+    if(!data) return {items:[{id:'studio',name:'Book',revision:3}]};
+    calls.push(data);
+    return {revision:4};
+  }});
+  await projects.open('book');
+  await $('ds-open').onclick();
+  $('ds-first').onclick();$('ds-use').onclick();
+  await $('ds-connect').onclick();
+  const target=$('ds-target'),option=target.children[1];
+  target.selectedOptions=[option];target.change(option.value);
+  for(const answer of ['no','yes']){
+    const transfer=$('ds-send').onclick();
+    $('ds-confirm').returnValue=answer;$('ds-confirm').close();await transfer;
+  }
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].voicebox_revision,3);
+  assert.equal(calls[0].project_id,'studio');
+  assert.equal(option.dataset.revision,4);
+  assert.match($('ds-feedback').textContent,/sent/);
+  const removing=$('ds-remove').onclick();
+  $('ds-confirm').returnValue='yes';$('ds-confirm').close();await removing;
+  await projects.flush();
+  assert.equal($('ds-list').children.length,0);
+});
+
+test('deep undo, recovery text and reopening a linked take preserve the project and exclude keys',async t=>{
+  let hooks,composed;
+  const song={id:'b'.repeat(32),status:'complete',song:{workspace:'book',title:'Theme'}};
+  const demo={...newCue(project(),'a','Hero'),song:song.id,automation:[[0,-3]]};
+  const {$,projects}=page(t,{song,read:()=>project({cues:[demo],selected:'a'}),
+    setupProduction(context){ hooks=context; },compose(cue){composed=cue.name;}});
+  await projects.open('book');await $('ds-open').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal($('ds-take').textContent,'Theme');
+  hooks.mutate(()=>{hooks.current().automation[0][1]=-11;});
+  $('ds-undo').onclick();
+  assert.equal(hooks.current().automation[0][1],-3);
+  $('writer-key').value='private-key';
+  await $('ds-copy').onclick();
+  assert.ok(!$('ds-recovery').value.includes('private-key'));
+  assert.equal(JSON.parse($('ds-recovery').value).cues[0].name,'Hero');
+  $('ds-compose').onclick();
+  assert.equal(composed,'Hero');
+  await projects.flush();
+});
 
 test('switching saves composer and writer fields, clears the key and restores defaults for blank drafts', async t => {
   const draft = {caption:'Solo piano', output:'both', 'writer-style':'No drums', 'writer-lyrics':'Verse'};

@@ -51,7 +51,7 @@ export function journal(doc,write,status) {
   }};
 }
 
-export function setupProjects({$,api,label,active,library,workspaceName,changeWorkspace,createProject,compose,refreshWriter,stopAudio}) {
+export function setupProjects({$,api,label,active,library,workspaceName,changeWorkspace,createProject,compose,refreshWriter,stopAudio,setupArrange,setupProduction,refreshLibrary}) {
   const el=id=>$("ds-"+id), modal=el("project"), form=$("form").elements;
   const endpoint=(id,action="project")=>"/api/ds/"+action+"?workspace="+encodeURIComponent(id);
   const currentFields=()=>Object.fromEntries([...formFields.map(k=>[k,form.namedItem(k).value]),...writerFields.map(k=>[k,$(k).value])]);
@@ -65,6 +65,16 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     el("feedback").dataset.error=String(bad);
   };
   const warn=error=>feedback(error.message,true);
+  function mutate(change) {
+    if(working||!doc) return;
+    remember();
+    change();
+    log.change();
+    showMix();editor();
+  }
+  const hooks={el,api,label,feedback,doc:()=>doc,current,workspace:()=>id,working:()=>working,mutate,takes,rows,ask};
+  const arrange=setupArrange?.(hooks);
+  const production=setupProduction?.({...hooks,arrange,loadTakes,refreshLibrary,canPlay,actions,flush:()=>log.flush()});
   function status(key,error) {
     for(const node of [el("saved"),el("state")]) {
       node.textContent=label(key);
@@ -76,6 +86,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
   }
   function clearPreview() {
     previewRequest++;
+    arrange?.preview();
     if(!preview) return;
     el("audio").pause();
     el("audio").removeAttribute("src");
@@ -87,7 +98,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
   }
   // The composer has native undo. Never roll back its draft, provider settings or revision.
   function snapshot() {
-    return {mix:{...doc.mix},kind:doc.kind,notes:doc.notes,selected:doc.selected,cues:doc.cues.map(c=>({...c}))};
+    return {fps:doc.fps,...JSON.parse(JSON.stringify({mix:doc.mix,kind:doc.kind,notes:doc.notes,selected:doc.selected,cues:doc.cues}))};
   }
   function historyButtons() {
     el("undo").disabled=working||!undo.length;
@@ -118,6 +129,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
   el("redo").onclick=()=>restore(redo,undo);
   function canPlay(cue) {
     if(!cue?.song||invalid.has(cue.song)) return false;
+    if(cue.patch&&invalid.has(cue.patch.song)) return false;
     const take=takes.get(cue.song);
     return !take||cue.offset+cue.length<=take.seconds+1e-7;
   }
@@ -141,6 +153,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     el("connect").disabled=working||cue?.track!=="music";
     el("connect").title=cue?.track!=="music"?label("musicOnly"):"";
     el("send").title=tooLate?"Voicebox DS > 120 min":el("connect").title;
+    production?.actions();
     historyButtons();
   }
   function updateLabels() {
@@ -160,7 +173,8 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     timeline.replaceChildren();
     timeline.hidden=!doc.cues.length;
     el("add").disabled=doc.cues.length>=256;
-    const end=Math.max(1,...doc.cues.map(c=>c.start+c.length));
+    const until=Math.max(1,...doc.cues.map(c=>c.start+c.length));
+    const end=arrange?.range(until)??until;
     const lanes=new Map();
     for(const track of buses) {
       const name=document.createElement("span"), strip=document.createElement("div");
@@ -198,6 +212,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
         };
       }
       segment.setAttribute("aria-label",row.title);
+      arrange?.decorate(segment,cue,strip);
       list.append(row);
       strip.append(segment);
     }
@@ -205,7 +220,9 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
   }
   function timingLimits(cue) {
     const duration=takes.get(cue.song)?.seconds;
-    el("offset").max=duration?Math.min(86400,seconds(duration-0.08)):86400;
+    const minimum=Math.max(.08,cue.patch?.end??0);
+    el("length").min=minimum;
+    el("offset").max=duration?Math.min(86400,seconds(duration-minimum)):86400;
     el("length").max=duration?Math.min(600,seconds(duration-cue.offset)):600;
     el("fade").max=cue.length/2;
   }
@@ -243,6 +260,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
       }
       takeOffset+=page.sessions.length;
       el("more").hidden=!page.sessions.length||!(page.more??(takeOffset<page.total));
+      production?.alternatives();
       showTakes();actions();
     } catch(e) {if(request===takeRequest) warn(e);}
     finally {if(request===takeRequest) el("more").disabled=false;}
@@ -255,6 +273,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
       cue.length=Math.min(cue.length,seconds(duration-cue.offset));
     }
     cue.fade=Math.min(cue.fade,cue.length/2);
+    arrange?.editRange(cue);
     timingLimits(cue);
   }
   function link(take) {
@@ -262,6 +281,8 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     if(!cue||working) return;
     remember();
     cue.song=take?.id||"";
+    delete cue.patch;
+    delete cue.part;
     if(take) {
       invalid.delete(take.id);
       takes.set(take.id,{...take,seconds:seconds(take.seconds)});
@@ -282,6 +303,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     const cue=current();
     el("editor").hidden=!cue;
     el("empty").hidden=!!cue;
+    production?.editor();
     if(!cue) return;
     el("cue-name").value=cue.name;
     el("brief").value=cue.brief;
@@ -322,6 +344,8 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     if(doc) await log.flush();
     if(token!==loading) return false;
     id=next; doc=project;
+    arrange?.reset();
+    production?.reset();
     doc.mix={music:0,voice:0,sfx:0,master:0,duck:0,protect:true,...doc.mix};
     doc.cues=doc.cues.map(cue=>({...cueDefaults,...cue}));
     undo.length=redo.length=0;
@@ -367,7 +391,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
     catch(e) {el("switch").value=id;warn(e);}
   };
   el("open").onclick=el("saved").onclick=()=>{
-    updateLabels();editor();modal.showModal();
+    updateLabels();modal.showModal();editor();
     return loadTakes();
   };
   el("close").onclick=()=>modal.close();
@@ -437,6 +461,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
           trim(cue);
           if(key==="offset") el("length").value=cue.length;
           el("fade").value=cue.fade;
+          production?.editor();
         }
       } else cue[key==="cue-name"?"name":key]=field.value;
       clearPreview();rows();log.change();
@@ -509,6 +534,7 @@ export function setupProjects({$,api,label,active,library,workspaceName,changeWo
         stopAudio();
         preview=URL.createObjectURL(blob);
         el("audio").src=preview;
+        arrange?.preview(mix?0:cue.start);
         el("audition").hidden=el("audio").hidden=false;
         el("meter").textContent=meter(response.headers,label);
         el("meter").dataset.alert=String(+response.headers?.get("X-DS-Clipped")>0);

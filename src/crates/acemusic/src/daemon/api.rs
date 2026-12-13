@@ -552,6 +552,34 @@ fn dispatch(
             );
         }
         ("GET", "/api/ds/voicebox") => super::voicebox::projects()?,
+        ("GET", "/api/ds/voicebox/score") => super::voicebox::score(
+            query
+                .get("project")
+                .context("Choose a Voicebox DS project")?,
+        )?,
+        ("GET", "/api/ds/take") => {
+            let id = query
+                .get("song")
+                .filter(|s| valid_id(s))
+                .context("Invalid take")?;
+            let store = app.store.lock().unwrap();
+            let take = store.job(id).context("Missing take")?;
+            if take.song["workspace"] != *query.get("workspace").context("Choose a project")? {
+                bail!("Choose a take from this project");
+            }
+            json!({"status":take.public_status(),"samples":take.samples,"title":take.song["title"]})
+        }
+        ("GET" | "POST", "/api/ds/separate") => super::projects::separate(
+            app,
+            query.get("workspace").context("Choose a project")?,
+            query.get("song").context("Choose a take")?,
+            (method == "POST").then_some(&data),
+        )?,
+        ("GET", "/api/ds/waveform") => super::projects::waveform(
+            app,
+            query.get("workspace").context("Choose a project")?,
+            query.get("song").context("Choose a take")?,
+        )?,
         ("GET", "/api/ds/soundtrack.wav" | "/api/ds/tracks.zip") => {
             let workspace = query.get("workspace").context("Choose a project")?;
             let revision = query

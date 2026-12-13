@@ -537,11 +537,35 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
           <option value="audiobook" data-ds="audiobook"></option><option value="podcast" data-ds="podcast"></option>
         </select></label>
         <label><span data-ds="notes"></span><textarea id="ds-notes" dir="auto" rows="4" maxlength="8000"></textarea></label>
+        <details class="fold ds-module">
+          <summary data-ds="scoreScript"></summary>
+          <div class="ds-stack">
+            <button id="ds-read-projects" data-ds="connect"></button>
+            <select id="ds-script" aria-label="Voicebox DS" disabled></select>
+            <button id="ds-plan" data-ds="plan" disabled></button>
+            <button id="ds-score" data-ds="autoScore" disabled></button>
+          </div>
+        </details>
         <div class="ds-row"><strong data-ds="cues"></strong><button id="ds-add" data-ds="add"></button></div>
         <div id="ds-list"></div>
       </aside>
       <section>
-        <div id="ds-timeline" dir="ltr"></div>
+        <div class="ds-picture">
+          <div class="ds-inline">
+            <button id="ds-picture" data-ds="linkVideo"></button><input id="ds-file" type="file" accept="video/*" hidden>
+            <select id="ds-fps" aria-label="FPS">
+              <option value="24000/1001">23.976</option><option value="24">24 fps</option><option value="25">25 fps</option>
+              <option value="30000/1001">29.97</option><option value="30">30 fps</option><option value="50">50 fps</option>
+              <option value="60000/1001">59.94</option><option value="60">60 fps</option>
+            </select>
+            <button id="ds-back" aria-label="−1 frame">‹</button><button id="ds-transport" aria-label="Play / pause" disabled>▶ Ⅱ</button>
+            <button id="ds-next" aria-label="+1 frame">›</button><output id="ds-clock" dir="ltr"></output>
+            <button id="ds-spot" data-ds="spot"></button>
+          </div>
+          <video id="ds-video" muted playsinline preload="metadata" hidden></video>
+          <input id="ds-seek" aria-labelledby="ds-clock" type="range" dir="ltr" min="0" step="any" value="0" max="1">
+          <div id="ds-timeline" dir="ltr"></div>
+        </div>
         <details class="fold" id="ds-mixer">
           <summary data-ds="mixer"></summary>
           <div class="ds-buses">
@@ -570,7 +594,27 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
               <input id="ds-duck-range" type="range" aria-labelledby="ds-duck-label" min="0" max="24" step="0.1">
               <input id="ds-duck" type="number" min="0" max="24" step="0.1">
             </div>
-            <label class="ds-check"><input id="ds-protect" type="checkbox"><span data-ds="protect"></span></label>
+            <div class="ds-inline">
+              <label class="ds-check"><input id="ds-protect" type="checkbox"><span data-ds="ceiling"></span></label>
+              <input id="ds-ceiling" type="number" min="-12" max="0" step="0.1" aria-label="dBFS">
+            </div>
+          </div>
+          <div class="ds-inline ds-presets">
+            <strong data-ds="master"></strong>
+            <button id="ds-flat" data-ds="flat"></button><button id="ds-warm" data-ds="warm"></button>
+            <button id="ds-dialogue" data-ds="podcast"></button><button id="ds-film" data-ds="video"></button>
+          </div>
+          <div class="ds-inline">
+            <select id="ds-bus" aria-label="FX">
+              <option value="music" data-ds="music"></option><option value="voice" data-ds="voice"></option><option value="sfx" data-ds="sfx"></option>
+            </select><strong>EQ · FX</strong>
+          </div>
+          <div class="ds-rack">
+            <label>110 Hz · dB<input id="ds-low" type="number" min="-12" max="12" step="0.1"></label>
+            <label>1.5 kHz · dB<input id="ds-mid" type="number" min="-12" max="12" step="0.1"></label>
+            <label>8.5 kHz · dB<input id="ds-high" type="number" min="-12" max="12" step="0.1"></label>
+            <label><span data-ds="compression"></span><input id="ds-compression" type="number" min="0" max="100" step="1"></label>
+            <label><span data-ds="room"></span><input id="ds-room" type="number" min="0" max="100" step="1"></label>
           </div>
         </details>
         <div id="ds-empty"><p data-ds="empty"></p><button id="ds-first" class="primary" data-ds="add"></button></div>
@@ -583,10 +627,10 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
             <label class="ds-check"><input id="ds-mute" type="checkbox"><span data-ds="mute"></span></label>
           </div>
           <div class="ds-grid">
-            <label><span data-ds="start"></span><input id="ds-start" type="number" min="0" max="86400" step="0.001"></label>
-            <label><span data-ds="length"></span><input id="ds-length" type="number" min="0.08" max="600" step="0.001"></label>
-            <label><span data-ds="offset"></span><input id="ds-offset" type="number" min="0" max="86400" step="0.001"></label>
-            <label><span data-ds="fade"></span><input id="ds-fade" type="number" min="0" max="300" step="0.0005"></label>
+            <label><span data-ds="start"></span><input id="ds-start" type="number" min="0" max="86400" step="any"></label>
+            <label><span data-ds="length"></span><input id="ds-length" type="number" min="0.08" max="600" step="any"></label>
+            <label><span data-ds="offset"></span><input id="ds-offset" type="number" min="0" max="86400" step="any"></label>
+            <label><span data-ds="fade"></span><input id="ds-fade" type="number" min="0" max="300" step="any"></label>
             <label><span data-ds="level"></span><input id="ds-level" type="number" min="-60" max="0" step="0.1"></label>
             <label><span data-ds="pan"></span><input id="ds-pan" type="number" min="-1" max="1" step="0.01"></label>
           </div>
@@ -599,8 +643,34 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
               <button id="ds-more" data-ds="moreTakes" hidden></button>
             </div>
             <span id="ds-take"></span>
-            <div class="ds-inline"><button id="ds-play" data-ds="preview"></button><button id="ds-download" data-ds="download"></button></div>
+            <div class="ds-inline"><button id="ds-play" data-ds="preview"></button><button id="ds-download" data-ds="download"></button>
+              <button id="ds-separate" data-ds="separate"></button></div>
           </div>
+          <details class="fold ds-module">
+            <summary data-ds="automation"></summary>
+            <div class="ds-inline">
+              <label><span data-ds="start"></span><input type="number" id="ds-point-time" min="0" step="any" value="0"></label>
+              <label><span data-ds="level"></span><input type="number" id="ds-point-level" min="-60" max="12" step="0.1" value="0"></label>
+              <button id="ds-at-cursor" data-ds="cursor"></button><button id="ds-point" data-ds="addPoint"></button>
+            </div>
+            <div id="ds-points" class="ds-inline"></div>
+          </details>
+          <details class="fold ds-module">
+            <summary data-ds="replace"></summary>
+            <div class="ds-stack">
+              <div class="ds-grid">
+                <label><span data-ds="start"></span><input type="number" id="ds-in" min="0" step="any"></label>
+                <label><span data-ds="end"></span><input type="number" id="ds-out" min="0" step="any"></label>
+                <label><span data-ds="selectTake"></span><select id="ds-alt"></select></label>
+              </div>
+              <div class="ds-inline">
+                <button id="ds-apply" data-ds="apply"></button>
+                <button id="ds-generate" data-ds="regenerate"></button>
+                <button id="ds-original" data-ds="original"></button>
+              </div>
+              <output id="ds-replacement"></output>
+            </div>
+          </details>
           <div class="ds-row"><strong>Voicebox DS</strong><button id="ds-connect" data-ds="connect"></button></div>
           <div id="ds-destination" class="writer-models" hidden><select id="ds-target" aria-label="Voicebox DS"></select><button id="ds-send" data-ds="send"></button></div>
         </div>
@@ -612,6 +682,7 @@ hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
         <output id="ds-meter"></output>
         <button class="quiet" id="ds-dismiss" data-ds="close"></button>
       </div>
+      <output id="ds-job" role="status" hidden></output><button id="ds-cancel-job" data-ds="cancel" hidden></button>
       <p id="ds-feedback" role="status"></p>
       <label class="ds-stem"><span data-ds="stem"></span><select id="ds-stem">
         <option value="" data-ds="fullMix"></option><option value="music" data-ds="music"></option>

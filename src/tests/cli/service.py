@@ -21,7 +21,7 @@ import wave
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-BINARY = ROOT / "target/debug/acemusic"
+BINARY = Path(os.environ.get("ACEMUSIC_TEST_BINARY", ROOT / "target/debug/acemusic"))
 FAKE = Path(__file__).with_name("fake_engine.py")
 
 
@@ -316,6 +316,17 @@ class NativeService(unittest.TestCase):
                                         headers={"X-Filename": "tone.wav", "Content-Type": "audio/wav"})
         with urllib.request.urlopen(upload, timeout=20) as response:
             song = json.load(response)["id"]
+        query = f"?workspace=default&song={song}"
+        waveform = self.call("/api/ds/waveform" + query)
+        self.assertEqual(waveform["samples"], 96000)
+        self.assertLess(len(json.dumps(waveform)), 8192)
+        self.assertEqual(waveform, self.call("/api/ds/waveform" + query))
+        self.assertEqual(self.call("/api/ds/take" + query)["samples"], waveform["samples"])
+        for route in ("take", "waveform", "separate"):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.call("/api/ds/" + route + query.replace("default", "abcd12345678"))
+            error.exception.close()
+        self.assertFalse(self.call("/api/ds/separate" + query)["ready"])
         endpoint = "/api/ds/project?workspace=default"
         project = self.call(endpoint)
         cue = dict(id="bed", name="Bed", track="music", start=0, length=0.9, level=-6, offset=0.1,
@@ -350,6 +361,46 @@ class NativeService(unittest.TestCase):
             self.assertEqual(tracks.read("music.wav"), music)
             with wave.open(io.BytesIO(tracks.read("voice.wav"))) as wav:
                 self.assertEqual(wav.getparams()[:4], (2, 3, 48000, 67200))
+        project.update(fps="30000/1001")
+        project["mix"].update(ceiling=-3, effects={"voice": {"mid": 1.5, "compression": 25}})
+        project["cues"][1]["automation"] = [[0, -12], [0.35, 2]]
+        project["cues"][1]["patch"] = dict(start=0.125, end=0.628, song=song)
+        project.update(self.call(endpoint, project))
+        edited, headers = export("soundtrack.wav")
+        self.assertEqual(headers["X-DS-Cache"], "miss")
+        self.assertNotEqual(edited, changed)
+        self.assertEqual(self.call(endpoint)["cues"][1]["patch"], project["cues"][1]["patch"])
+        self.assertEqual(self.call(endpoint)["fps"], "30000/1001")
+        with wave.open(io.BytesIO(edited)) as wav:
+            self.assertEqual(wav.getnframes(), 67200)
+        # Stub only the external model process. Cover its install request, retry,
+        # atomic publish and cache hits while keeping this suite offline.
+        directory = self.root / "audio/versions" / song
+        folder = self.root / "cover"
+        worker = folder / ".venv/bin/python"
+        worker.parent.mkdir(parents=True)
+        worker.write_text(
+            f"#!{sys.executable}\nimport shutil,sys\n"
+            "if sys.argv[-1] != 'install': sys.exit(42)\n"
+            "shutil.copyfile(sys.argv[-3],sys.argv[-2])\n"
+        )
+        worker.chmod(0o755)
+        settings = self.root / "config/acemusic/settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"sheetsage2": str(folder)}))
+        self.assertTrue(self.call("/api/ds/separate" + query, {})["install"])
+        self.assertTrue(self.call("/api/ds/separate" + query, {"install": True})["ready"])
+        self.assertFalse((directory / "ds-vocals.partial").exists())
+        self.assertTrue(self.call("/api/ds/separate" + query, {})["ready"])
+        cue["part"] = "instrumental"
+        project.update(self.call(endpoint, project))
+        bed, _ = export("soundtrack.wav", "&stem=music")
+        with wave.open(io.BytesIO(bed)) as wav:
+            self.assertFalse(any(wav.readframes(wav.getnframes())))
+        (directory / "ds-vocals.f32").write_bytes(bytes(96000 * 8))
+        restored, headers = export("soundtrack.wav", "&stem=music")
+        self.assertEqual(headers["X-DS-Cache"], "miss")
+        self.assertNotEqual(bed, restored)
         self.assertEqual(self.call("/api/info")["readiness"], "cold")
         for extension in ("wav", "zip"):
             self.assertFalse(list((self.root / "audio/versions").glob(f"ds-*.{extension}")))
@@ -357,7 +408,9 @@ class NativeService(unittest.TestCase):
     def test_ds_mix_rejects_invalid_values_and_cross_site_edits(self):
         endpoint = "/api/ds/project?workspace=default"
         project = self.call(endpoint)
-        for invalid in (dict(duck=25), dict(master=20), dict(protect="off"), dict(sfx=-61)):
+        for invalid in (dict(duck=25), dict(master=20), dict(protect="off"), dict(sfx=-61),
+                        dict(ceiling=1), dict(effects={"music": {"room": 101}}),
+                        dict(effects={"unknown": {"low": -2}})):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.call(endpoint, dict(project, mix=invalid))
             with error.exception as response:

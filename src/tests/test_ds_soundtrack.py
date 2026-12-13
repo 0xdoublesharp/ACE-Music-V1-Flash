@@ -221,6 +221,7 @@ class SoundtrackTests(unittest.TestCase):
         ):
             actual = self.mix(*([cue] * 6))
             self.assertEqual(gain.call_count, 1)
+            self.assertEqual(sum(c.args[2] - c.args[1] for c in process.call_args_list), len(samples))
             for call in process.call_args_list:
                 source, start, stop, _ = call.args
                 self.assertIsInstance(source, np.memmap)
@@ -240,6 +241,91 @@ class SoundtrackTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "recording changed"):
                     self.mix(cue)
         self.assertFalse(self.destination.exists())
+
+    def test_reused_short_edits_never_process_the_intervening_audio(self):
+        cue = self.take("short", np.random.default_rng(32).normal(size=(96000, 2)))
+        cuts = [dict(cue, offset=i, length=4000, start=6000 * j) for j, i in enumerate([170, 54001, 170])]
+        with patch.object(soundtrack, "processed_range", wraps=audio.processed_range) as process:
+            audio_out = self.mix(*cuts)
+        self.assertEqual(sum(c.args[2] - c.args[1] for c in process.call_args_list), 8000)
+        np.testing.assert_array_equal(audio_out[:4000], audio_out[12000:16000])
+
+    def test_reused_silent_ranges_and_patch_of_silence(self):
+        cue = self.take("silence", np.zeros((13000, 2)))
+        music = self.take("new", np.random.default_rng(37).normal(size=(9800, 2)))
+        with patch.object(soundtrack, "processed_range", wraps=audio.processed_range) as process:
+            silent = self.mix(cue, cue)
+            process.assert_not_called()
+        np.testing.assert_array_equal(silent, 0)
+        edited = self.mix(dict(cue, patch=dict(music, start=2000, end=11000)))
+        self.assertGreater(np.abs(edited[4000:9000]).max(), 0.1)
+        np.testing.assert_array_equal(edited[11000:], 0)
+
+    def test_a_punch_changes_only_the_selected_samples_even_across_blocks(self):
+        rng = np.random.default_rng(33)
+        audio_a, audio_b = (rng.normal(size=(26000, 2)).astype("<f4") for _ in range(2))
+        cue = dict(self.take("before", audio_a), start=81, offset=312, length=22400)
+        patch_cue = dict(self.take("after", audio_b), start=3500, end=17400)
+        before = self.mix(cue)
+        with patch.object(soundtrack, "BLOCK", 2093):
+            result = self.mix(dict(cue, patch=patch_cue))
+        np.testing.assert_array_equal(result[:3582], before[:3582])
+        np.testing.assert_array_equal(result[17480:], before[17480:])
+        np.testing.assert_allclose(result[4781:16281], master(audio_b)[1200:12700], atol=2**-22, rtol=0)
+
+    def test_separated_cues_sum_to_original_and_produce_different_stems(self):
+        rng = np.random.default_rng(34)
+        data = rng.normal(size=(16001, 2)).astype("<f4")
+        cue = self.take("parts", data)
+        (data * 0.25).tofile(self.root / "parts/ds-vocals.f32")
+        cues = [dict(cue, part="instrumental"), dict(cue, track="voice", part="vocals")]
+        with patch.object(soundtrack, "BLOCK", 1734):
+            result = self.mix(*cues)
+            self.assertFalse(np.array_equal(self.mix(cues[0]), self.mix(cues[1])))
+        np.testing.assert_allclose(result, self.mix(cue), atol=2**-22, rtol=0)
+        (self.root / "parts/ds-vocals.f32").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "Separate vocals"):
+            self.mix(cues[1])
+
+    def test_individual_effects_are_independent_and_handle_short_final_blocks(self):
+        data = np.random.default_rng(39).normal(size=(6401, 2))
+        cue = self.take("fx", data)
+        reference, _ = self.export([cue], {})
+        for name, value in (("low", 2), ("compression", 60), ("room", 10)):
+            with self.subTest(name=name), patch.object(soundtrack, "BLOCK", 3200):
+                actual, _ = self.export([cue], {"effects": {"music": {name: value}}})
+                self.assertTrue(np.isfinite(actual).all())
+                self.assertFalse(np.array_equal(actual, reference))
+
+    def test_automation_is_relative_to_the_trimmed_clip_not_the_render_block(self):
+        cue = dict(
+            self.take("automation", np.random.default_rng(36).normal(size=(12458, 2))),
+            offset=501,
+            length=11100,
+            start=756,
+        )
+        normal = self.mix(cue)
+        with patch.object(soundtrack, "BLOCK", 1025):
+            result = self.mix(dict(cue, automation=[[0, -12], [5400, 0], [8500, -6]]))
+        curve = np.interp(np.arange(11100), [0, 5400, 8500], [-12, 0, -6])
+        np.testing.assert_allclose(result[756:], normal[756:] * (10 ** (curve[:, None] / 20)), atol=2**-22)
+
+    def test_effects_keep_filter_state_and_stems_at_arbitrary_boundaries(self):
+        cue = self.take("rack", np.random.default_rng(35).normal(size=(50101, 2)))
+        other = dict(cue, track="sfx", level=-12)
+        mix = dict(master=9, ceiling=-4, effects={"music": dict(low=3, mid=-4, high=2, compression=75, room=23)})
+        dry = self.mix(cue)
+        bypass = self.mix(dict(cue, automation=[[0, 0]]))
+        np.testing.assert_array_equal(dry, bypass)
+        reference, info = self.export([cue, other], mix)
+        self.assertAlmostEqual(info["peak_db"], -4, places=4)
+        with patch.object(soundtrack, "BLOCK", 3007):
+            actual, _ = self.export([cue, other], mix)
+            music, _ = self.export([cue, other], mix, "music")
+            effects, _ = self.export([cue, other], mix, "sfx")
+        np.testing.assert_allclose(actual, reference, atol=2**-22, rtol=0)
+        np.testing.assert_allclose(actual, music + effects, atol=2**-22, rtol=0)
+        self.assertFalse(np.array_equal(music, dry))
 
     def test_live_pcm_bypasses_gain_and_finished_ranges_match_whole_track(self):
         samples = np.random.default_rng(15).normal(size=(23000, 2)).astype("<f4")
