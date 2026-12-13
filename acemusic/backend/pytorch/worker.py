@@ -88,6 +88,41 @@ def take_turns(dit, decoder, device):
     return Dit, Decoder
 
 
+_index_override = None
+
+
+def index_on_cpu():
+    """Work around an Intel iGPU driver bug: run advanced indexing on the CPU.
+
+    On an Arc integrated GPU (seen with PyTorch 2.15 XPU and driver 32.0.101.6556),
+    ``tensor[index]``, ``tensor[mask]`` and ``tensor[mask] = values`` (aten::index,
+    aten::_index_put_impl_) trip a device assertion even for valid indices: the driver prints
+    AssertHandler::printMessage, then either the queue fails with UR_RESULT_ERROR_OUT_OF_RESOURCES
+    or the process crashes in ze_intel_gpu64.dll. index_select, gather, take, embedding lookups
+    and assigning a scalar through an index work. On an integrated GPU the round trip is a copy
+    within the same RAM. ACEMUSIC_XPU_INDEX_ON_CPU=0 turns this off.
+    """
+    global _index_override
+    if _index_override is not None:
+        return
+    import torch
+
+    def on_cpu(indices):
+        return [None if index is None else index.cpu() for index in indices]
+
+    def index(self, indices):
+        return torch.ops.aten.index.Tensor(self.cpu(), on_cpu(indices)).to(self.device)
+
+    def index_put_impl(self, indices, values, accumulate=False, unsafe=False):
+        result = torch.ops.aten.index_put.default(self.cpu(), on_cpu(indices), values.cpu(), accumulate)
+        return self.copy_(result)
+
+    library = torch.library.Library("aten", "IMPL")
+    library.impl("index.Tensor", index, "XPU")
+    library.impl("_index_put_impl_", index_put_impl, "XPU")
+    _index_override = library  # the overrides last as long as this object
+
+
 def serve(args):
     """Load both models once. Keep model diagnostics off the JSON reply stream."""
     output = sys.stdout
@@ -107,6 +142,9 @@ def serve(args):
         device,
         f" ({gpu_api(device.type).get_device_name(device)})" if gpu else "",
     )
+    if device.type == "xpu" and os.environ.get("ACEMUSIC_XPU_INDEX_ON_CPU", "1") != "0":
+        index_on_cpu()
+        log.info("tensor[index] lookups run on the CPU to work around an Intel iGPU driver bug")
     low_vram = gpu and os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
     if low_vram:
         log.info("low-VRAM mode: the DiT and decoder take turns on {}", device)
