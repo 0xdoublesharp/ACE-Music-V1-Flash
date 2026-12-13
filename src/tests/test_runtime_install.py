@@ -23,6 +23,10 @@ if "--version" in sys.argv:
     sys.exit(0)
 with (root / "calls.jsonl").open("a") as out:
     out.write(json.dumps({"args": sys.argv[1:], "env": dict(os.environ)}) + "\n")
+# uv reads UV_PYTHON_PREFERENCE as --python-preference, which conflicts with --managed-python.
+if "--managed-python" in sys.argv and "UV_PYTHON_PREFERENCE" in os.environ:
+    print("error: the argument `--managed-python` cannot be used with `--python-preference`", file=sys.stderr)
+    sys.exit(2)
 print("fixture dependency progress", file=sys.stderr, flush=True)
 time.sleep(0.15)
 if os.environ.get("FIXTURE_FAIL"):
@@ -151,6 +155,14 @@ class RuntimeInstallTest(unittest.TestCase):
         self.assertIn("--frozen", calls[0]["args"])
         self.assertNotIn("--locked", calls[0]["args"])
         self.assertTrue(calls[0]["env"]["UV_PROJECT_ENVIRONMENT"].startswith(str(self.root)))
+
+    def test_python_preference_in_the_shell_does_not_stop_setup(self):
+        # uv's documented setting; any value conflicts with --managed-python.
+        stdout, _ = self.complete(self.command(UV_PYTHON_PREFERENCE="only-managed"))
+        self.assertTrue(json.loads(stdout)["ready"])
+        calls = self.calls()
+        self.assertIn("--managed-python", calls[0]["args"])
+        self.assertNotIn("UV_PYTHON_PREFERENCE", calls[0]["env"])
 
 
 if __name__ == "__main__":

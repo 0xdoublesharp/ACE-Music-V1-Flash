@@ -146,6 +146,14 @@ pub fn isolate(command: &mut Command) {
     command.env("PYTHONNOUSERSITE", "1").env("PYTHONUTF8", "1");
 }
 
+/// Prepare a uv command that passes `--managed-python`. uv reads `UV_PYTHON_PREFERENCE` as
+/// `--python-preference` and refuses the two together, whatever the preference's value, so a
+/// user who sets it in their shell would see every setup stop. `--managed-python` already
+/// says which interpreters to use, so the preference is dropped for this command only.
+fn managed_python(command: &mut Command) {
+    command.env_remove("UV_PYTHON_PREFERENCE");
+}
+
 /// Child console windows are not useful inside a desktop setup screen on Windows.
 pub fn quiet_console(command: &mut Command) {
     #[cfg(windows)]
@@ -516,6 +524,7 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
         ));
         let mut venv = Command::new(&uv);
         isolate(&mut venv);
+        managed_python(&mut venv);
         venv.args([
             "venv",
             "--clear",
@@ -539,6 +548,7 @@ pub fn ensure(mut progress: impl FnMut(&str)) -> Result<PathBuf> {
     ));
     let mut sync = Command::new(uv);
     isolate(&mut sync);
+    managed_python(&mut sync);
     sync.current_dir(&project)
         .args([
             "sync",
