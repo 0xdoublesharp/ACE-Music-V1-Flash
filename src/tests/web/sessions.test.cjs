@@ -41,6 +41,7 @@ function page(api) {
       return elements.get(id);
     },
     t: (key, values) => values?.name ?? key, statusText: state => state,
+    clock: value => String(Math.floor(value)), setMetadata() {},
     serverText: String, error(message) { if (message) assert.fail(message); },
     showGenerate() {}, showScoreActions() {}, drawTimeline() {}, showSong() {},
     showAudio() {}, mark() {}, loadHistory() {},
@@ -184,4 +185,133 @@ test('Generate audio from a transcribed score makes a cover, not an ABC Retake',
   ctx.active = { options: { abc: true } };
   vm.runInContext('scoreTranscribed=true', ctx);
   assert.equal(ctx.modelScore(), false);
+});
+
+test('generation separates composition from playable audio and does not invent a duration', async () => {
+  const ctx = page(() => {});
+  ctx.changeState('queued');
+  assert.equal(ctx.$('generation-stage').textContent, 'queued');
+  ctx.changeState('running');
+  const event = data => ctx.consume(data, ctx.active, ctx.epoch);
+  await event({event:'lm_progress', stage:'plan', tokens:54});
+  assert.equal(ctx.$('generation-stage').textContent, 'progress.plan');
+  assert.equal(ctx.$('generation-value').textContent, '');
+  await event({event:'metadata', metadata:{duration:80}});
+  await event({event:'lm_progress', stage:'music', tokens:1000});
+  assert.equal(ctx.$('generation-value').textContent, '40 / 80 · 50%');
+  ctx.player.frontier = 20;
+  await event({event:'lm_progress', stage:'music', tokens:2000});
+  assert.equal(ctx.$('generation-bar').value, 99);
+  assert.equal(ctx.$('generation-ready').textContent, 'now.playable');
+  ctx.changeState('stopped');
+  assert.equal(ctx.$('generation-stage').textContent, 'stopped');
+  assert.equal(ctx.$('generation-value').textContent, '20 / 80 · 25%');
+  ctx.active = null;
+  ctx.changeState('idle');
+  assert.equal(ctx.$('generation-progress').hidden, true);
+});
+
+test('a successful retry clears only its own reconnect message', async () => {
+  const ctx = page(async () => json({status:'complete', events:[]}));
+  ctx.error = text => { ctx.$('notice').textContent = text; };
+  for (const message of ['reconnect', 'something else']) {
+    ctx.error(message);
+    await ctx.watch(ctx.active, ctx.epoch, 0, false, 'reconnect');
+    assert.equal(ctx.$('notice').textContent, message === 'reconnect' ? '' : message);
+  }
+});
+
+test('local drafting skips unloaded models and only Apply replaces the current form', async () => {
+  const elements = new Map();
+  const $ = id => {
+    if (!elements.has(id)) elements.set(id, {...element(), value:''});
+    return elements.get(id);
+  };
+  const fields = {caption:{value:'my idea',focus(){},dispatchEvent(){}},lyrics:{value:'my lyrics',dispatchEvent(){}}};
+  $('form').elements=fields;
+  Object.assign($('writer-model'),{
+    options:[], add(option){ this.options.push(option); if(!this.value) this.value=option.value; },
+  });
+  const ctx = vm.createContext({
+    $, stored:()=>null, store(){}, t:key=>key, Event:class {},
+    Option:class { constructor(label,value){this.label=label;this.value=value;} },
+    async api(path,data) {
+      if(path==='/api/songwriter/models') return json({
+        'LM Studio':[{id:'large',available:false}],Ollama:[{id:'small',available:true}],
+      });
+      assert.equal(path,'/api/songwriter/draft');
+      assert.equal(data.model,'small');
+      assert.equal('api_key' in data,false);
+      assert.equal('send_to' in data,false);
+      assert.equal(data.idea,'my idea');
+      return json({style:'rap',lyrics:'[Verse]'});
+    },
+  });
+  vm.runInContext(section('function setupSongwriter()', 'setupSongwriter();')+'setupSongwriter();',ctx);
+  $('songwriter').open=true;
+  $('songwriter').ontoggle();
+  await nextTurn();
+  assert.equal($('writer-model').options.length,1);
+  assert.equal($('writer-draft').disabled,false);
+  await $('writer-draft').onclick();
+  assert.equal(fields.lyrics.value,'my lyrics');
+  $('writer-apply').onclick();
+  assert.equal(fields.caption.value,'rap');
+  assert.equal(fields.lyrics.value,'[Verse]');
+});
+
+test('hosted drafting is opt-in and clears the key after one request', async () => {
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {...element(), value:'',options:[]});
+    return controls.get(id);
+  };
+  const requests=[];
+  const ctx = vm.createContext({
+    $, t:key=>key,
+    async api(path,data) {
+      requests.push({path,data});
+      return json({style:'rap',lyrics:'[Chorus]'});
+    },
+  });
+  vm.runInContext(section('function setupSongwriter()', 'setupSongwriter();')+'setupSongwriter();',ctx);
+  const provider=$('writer-provider');
+  assert.equal(provider.value,'local');
+  provider.value='Claude';
+  provider.onchange();
+  $('writer-idea').value='boom bap';
+  $('writer-theme').value='old headphones';
+  $('writer-rhyme').value='internal';
+  $('writer-idea').oninput();
+  assert.equal($('writer-draft').disabled,true);
+  $('writer-key').value='fixture';
+  $('writer-key').oninput();
+  assert.equal(requests.length,0);
+  await $('writer-draft').onclick();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].data.send_to,'Claude');
+  assert.equal(requests[0].data.theme,'old headphones');
+  assert.equal(requests[0].data.rhyme,'internal');
+  assert.equal($('writer-key').value,'');
+  assert.equal($('writer-draft').disabled,true);
+});
+
+test('a delayed preview cannot start another song and manual play cancels it', () => {
+  let toggles=0, cancelled=0;
+  const ctx=vm.createContext({
+    epoch:7,
+    player:{requested:false,async toggle(){toggles++;}},
+    clearTimeout(){cancelled++;},
+  });
+  vm.runInContext(section('let autoplay=false', 'function showAudio(')+'autoplay=true;',ctx);
+  ctx.startPreview(6);
+  assert.equal(toggles,0);
+  ctx.cancelAutoplay();
+  ctx.startPreview(7);
+  assert.equal(toggles,0);
+  vm.runInContext('autoplay=true;',ctx);
+  ctx.startPreview(7);
+  ctx.startPreview(7);
+  assert.equal(toggles,1);
+  assert.equal(cancelled,2);
 });

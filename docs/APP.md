@@ -57,6 +57,14 @@ The top bar shows the state of the models and of the current song:
 
 ## Make a song
 
+Open **Songwriter** to turn an idea into a production description and lyrics. For example, try “Boom bap at 92 BPM, dusty drums, a walking bass line and a close-miked rap vocal.” Add a theme such as “making an old music player feel new again” and choose **Internal rhyme**. AABB pairs adjacent lines. ABAB rhymes alternating lines.
+
+**This computer** checks LM Studio on port 1234 and Ollama on port 11434. Start the local server, load the desired variant in LM Studio or select an installed Ollama model, then press **Refresh**. ACE shares those models without downloading another copy. Leave enough memory for the music engine.
+
+For **OpenAI** or **Claude**, enter a compatible model ID and an API key for that draft. **Draft style and lyrics** sends the idea, theme and rhyme choice to the selected service and may incur API charges. ACE clears the key and never switches providers automatically. Review the draft, then choose **Use style and lyrics** to replace the two fields below. Audio generation stays local.
+
+The progress bar below **Generate** reports the current stage. The composition percentage follows the planned length. Rendering measures available audio. Streaming waits four extra seconds before starting playback to reduce gaps. Press Play to listen sooner.
+
 1. In **Description**, say what the song should sound like: style, instruments, mood, voice, tempo.
 2. In **Lyrics**, write the words. Put section tags such as `[Verse]` and `[Chorus]` on their own lines. Leave it empty for an instrumental.
 3. Press **Generate**.
@@ -152,7 +160,7 @@ A cover keeps a song's melody and chords and gives it a new arrangement.
 
 To cover a recording of your own, add it first with **Upload audio**.
 
-A song that was generated with a score is covered directly. Any other song has to be turned into a score first, which needs SheetSage2, a separate download. The first time, the page shows the steps to install it; [COVER.md](COVER.md) has them too.
+A song that was generated with a score is covered directly. Any other song has to be turned into a score first, which needs SheetSage2, a separate download. After both Hugging Face access requests are approved, sign in with `hf auth login`, then choose **Install and check**. ACE checks the saved installation and reuses cached weights for matching revisions. The installer needs uv and FFmpeg. See [COVER.md](COVER.md) for manual setup.
 
 ## The library
 

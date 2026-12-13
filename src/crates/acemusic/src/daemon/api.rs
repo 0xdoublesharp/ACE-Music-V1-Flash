@@ -501,6 +501,8 @@ fn dispatch(
             reply.status = 202;
             return Ok(reply);
         }
+        ("GET", "/api/songwriter/models") => super::songwriter::models(),
+        ("POST", "/api/songwriter/draft") => super::songwriter::draft(&data)?,
         ("GET", "/api/sessions") => app.history(&query)?,
         ("POST", "/api/sessions") => app.create(data)?,
         ("GET", "/api/library") => app.collections(None)?,
@@ -527,6 +529,46 @@ fn dispatch(
                 &percent_encoding::percent_decode_str(header("X-Workspace")).decode_utf8()?,
                 body,
             )?
+        }
+        ("POST", "/api/cover/install") => {
+            // Fixed steps and destination only. Never run a command or use a path supplied by the page.
+            static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _install = INSTALL
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("Cover setup already running"))?;
+            let step = data["step"].as_str().unwrap_or_default();
+            if !matches!(step, "SheetSage2" | "MERT-v2-FullSong" | "environment") {
+                bail!("Unknown cover setup step");
+            }
+            let folder = PathBuf::from(
+                app.launch_options["models"]
+                    .as_str()
+                    .context("Choose a model folder first")?,
+            )
+            .join("sheetsage2");
+            let result = crate::service::python_command()
+                .args(["-c", include_str!("cover_setup.py")])
+                .arg(&folder)
+                .arg(step)
+                .output()?;
+            if !result.status.success() {
+                let reason = String::from_utf8_lossy(&result.stderr);
+                if reason.contains("GatedRepo")
+                    || reason.contains("401 Client")
+                    || reason.contains("403 Client")
+                {
+                    bail!(
+                        "Sign in with hf auth login and request access to both models, then retry."
+                    );
+                }
+                if reason.contains("Install uv first") || reason.contains("Install ffmpeg first") {
+                    bail!("Install uv and FFmpeg, then retry.");
+                }
+                bail!(
+                    "Could not install {step}. Check free space and Hugging Face access, or use the manual steps."
+                );
+            }
+            json!({"folder":folder})
         }
         ("GET", "/api/cover") | ("POST", "/api/cover/setup") => {
             let saved = saved_settings();

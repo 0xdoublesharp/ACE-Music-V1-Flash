@@ -144,7 +144,16 @@ function showGenerate() {
   $("generate").disabled=busy||!modelReady||Boolean(reference&&!reference.abc);
 }
 // Set when a cover was clicked: play as soon as the song's first audio is here.
-let autoplay=false;
+let autoplay=false, playbackTimer;
+function cancelAutoplay() {
+  autoplay=false;
+  clearTimeout(playbackTimer);
+}
+function startPreview(token) {
+  if(token!==epoch || !autoplay) return;
+  cancelAutoplay();
+  if(!player.requested) player.toggle().catch(e=>error(e.message));
+}
 function showAudio(state, position, frontier) {
   audioView=[state,position,frontier];
   const isReady = frontier > 0;
@@ -705,6 +714,99 @@ document.querySelectorAll("[data-copy]").forEach((button)=>button.onclick=async(
   flash(button,"song.copied");
 });
 setupPrompts();
+
+// Draft separately so a slow reply can never replace work in the composition form.
+function setupSongwriter() {
+  const select=$("writer-model"), idea=$("writer-idea"), draft=$("writer-draft");
+  const refresh=$("writer-refresh"), note=$("writer-note");
+  const providerField=$("writer-provider"), modelId=$("writer-id"), key=$("writer-key");
+  const hosted=()=>providerField.value!=="local";
+  let busy=false;
+  function update() {
+    const ready=hosted() ? modelId.value.trim() && key.value.trim() : select.value;
+    draft.disabled=busy || !ready || !idea.value.trim();
+    providerField.disabled=modelId.disabled=key.disabled=busy;
+    $("writer-apply").disabled=busy;
+    $("writer-local").hidden=$("writer-availability").hidden=hosted();
+    $("writer-hosted").hidden=!hosted();
+    $("writer-privacy").textContent=hosted()?t("writer.privacy",{provider:providerField.value}):"";
+    select.disabled=busy || !select.options.length;
+    refresh.disabled=busy;
+  }
+  function message(text,failed=false) {
+    note.textContent=text;
+    note.dataset.error=String(failed);
+  }
+  async function discover() {
+    if(busy) return;
+    busy=true;
+    update();
+    message(t("writer.scanning"));
+    const previous=select.value||stored("writer-model");
+    select.replaceChildren();
+    try {
+      const catalog=await (await api("/api/songwriter/models")).json();
+      const hints=[];
+      for(const [provider,models] of Object.entries(catalog)) {
+        if(!models) hints.push(t("writer.offline",{provider}));
+        for(const {id,available} of models||[]) {
+          if(!available) { hints.push(t("writer.load",{model:id})); continue; }
+          select.add(new Option(provider+" · "+id,JSON.stringify([provider,id])));
+        }
+      }
+      if([...select.options].some(option=>option.value===previous)) select.value=previous;
+      $("writer-availability").textContent=hints.join(" ");
+      message(select.value?"":t("writer.empty"));
+    } catch(e) { message(e.message,true); }
+    finally { busy=false; update(); }
+  }
+  $("songwriter").ontoggle=()=>{
+    if(!$("songwriter").open) { key.value=""; return; }
+    if(!idea.value) idea.value=$("form").elements.caption.value;
+    if(hosted()) update(); else discover();
+  };
+  providerField.value="local";
+  providerField.onchange=()=>{
+    key.value="";
+    message("");
+    modelId.value=providerField.value==="Claude"?"claude-haiku-4-5":"gpt-4.1-mini";
+    if(hosted()) update(); else discover();
+  };
+  key.oninput=modelId.oninput=update;
+  refresh.onclick=discover;
+  idea.oninput=update;
+  select.onchange=()=>{ store("writer-model",select.value); update(); };
+  draft.onclick=async()=>{
+    if(draft.disabled) return;
+    const [provider,model]=hosted()?[providerField.value,modelId.value.trim()]:JSON.parse(select.value);
+    const request={provider,model,idea:idea.value.trim(),theme:$("writer-theme").value.trim(),rhyme:$("writer-rhyme").value};
+    if(hosted()) {
+      request.send_to=provider;
+      request.api_key=key.value.trim();
+      key.value="";
+    }
+    busy=true;
+    update();
+    message(t("writer.writing",{model}));
+    try {
+      const result=await (await api("/api/songwriter/draft",request)).json();
+      $("writer-style").value=result.style;
+      $("writer-lyrics").value=result.lyrics;
+      $("writer-result").hidden=false;
+      message("");
+    } catch(e) { message(e.message,true); }
+    finally { busy=false; update(); }
+  };
+  $("writer-apply").onclick=()=>{
+    const fields=$("form").elements;
+    fields.caption.value=$("writer-style").value;
+    fields.lyrics.value=$("writer-lyrics").value;
+    for(const field of [fields.caption,fields.lyrics]) field.dispatchEvent(new Event("input",{bubbles:true}));
+    $("songwriter").open=false;
+    fields.caption.focus();
+  };
+}
+setupSongwriter();
 // Keep this song's description and lyrics as a prompt, named after the song.
 $("song-prompt-save").onclick=()=>{
   if(active) savePrompt({caption:active.options.caption,lyrics:active.options.lyrics,name:$("song-title").value},$("song-prompt-save"));
@@ -739,8 +841,33 @@ function changeState(state) {
   $("pause").dataset.icon=state==="paused"?"play":"pause";
   $("pause").title=pauseName; $("pause").setAttribute("aria-label",pauseName);
   if(active) active.status=state;
+  showGeneration();
   showScoreActions();
   $("stop").disabled=state==="pausing"||(!busy&&state!=="paused");
+}
+
+// Music tokens represent 25 frames per second. Keep this separate from the
+// playable frontier, which moves in much larger decoder windows.
+function showGeneration() {
+  const panel=$("generation-progress"), bar=$("generation-bar");
+  panel.hidden=!active || currentState==="idle";
+  if(panel.hidden) return;
+  const {stage,seconds,duration}=active.progress||{};
+  const running=currentState==="running", done=currentState==="complete";
+  const composing=running && stage==="music";
+  const label=running && stage ? t("progress."+stage) : statusText(currentState);
+  if($("generation-stage").textContent!==label) $("generation-stage").textContent=label;
+  const ready=player.frontier;
+  const value=composing ? seconds : ready;
+  const target=done ? ready : duration;
+  const measurable=target>0 && (composing || ready>0 || stage==="render");
+  bar.hidden=!running && currentState!=="queued";
+  const percent=measurable ? Math.min(done?100:99,Math.floor(100*value/target)) : null;
+  if(percent===null) bar.removeAttribute("value");
+  else bar.value=percent;
+  $("generation-value").textContent=measurable && !done
+    ? `${clock(value)} / ${clock(target)} · ${percent}%` : value>0 ? clock(value) : "";
+  $("generation-ready").textContent=composing && ready>0 ? t("now.playable",{seconds:ready.toFixed(1)}) : "";
 }
 
 // Plan values as the cards show them: length as m:ss, metre as a fraction (6 is 6/8), key as "G maj", language code in capitals.
@@ -792,13 +919,22 @@ const SETTLED=["complete","paused","stopped","failed"];
 // While catching up, the page follows the server's current status. Old status
 // events still finish the audio stream, but must not change the controls.
 async function consume(event, version, token, replay=false) {
+  const progress=version.progress??={};
+  if(event.event==="metadata" || event.event==="metadata_preview") {
+    if(Number(event.metadata.duration)>0) progress.duration=Number(event.metadata.duration);
+  }
+  if(event.event==="lm_progress" && ["plan","abc","music"].includes(event.stage)) {
+    progress.stage=event.stage;
+    if(event.stage==="music") progress.seconds=event.tokens/25;
+  }
+  if(event.event==="stage_end" && event.stage==="music") progress.stage="render";
   if (event.event==="status") {
     if(!replay) {
       version.status=event.status;
       changeState(event.status);
     }
     // A song that ended or paused before its first window was complete plays what it has.
-    if (autoplay&&event.status!=="running"&&player.frontier>0) { autoplay=false; player.toggle(); }
+    if (autoplay&&event.status!=="running"&&player.frontier>0) startPreview(token);
     if (event.status==="complete"||event.status==="stopped") {
       player.finish();
       // The finished song gets its final cover, drawn from its audio.
@@ -874,13 +1010,19 @@ async function consume(event, version, token, replay=false) {
       if (token!==epoch) return;
       player.append(start,end,values);
       showAudio(player.state,player.position,player.frontier);
-      if(autoplay&&startsPlayback(event,windowDecoded,end===event.end)) { autoplay=false; await player.toggle(); }
+      if(autoplay&&startsPlayback(event,windowDecoded,end===event.end)) {
+        // Leave four seconds of headroom for slower windows on a live stream.
+        // Saved audio and manual Play never wait for this timer.
+        if(event.retained || version.mix==="track") startPreview(token);
+        else playbackTimer??=setTimeout(()=>startPreview(token),4000);
+      }
     }
     if (!event.retained) mark("audio_playable");
   }
+  showGeneration();
 }
 
-async function watch(version, token, cursor=0, replay=false) {
+async function watch(version, token, cursor=0, replay=false, reconnect="") {
   try {
     while(token===epoch) {
       const data=await (await api(`/api/sessions/${version.id}/events?since=${cursor}`)).json();
@@ -893,6 +1035,8 @@ async function watch(version, token, cursor=0, replay=false) {
         cursor=event.seq;
         version.cursor=cursor;
       }
+      if(reconnect && $("notice").textContent===reconnect) error("");
+      reconnect="";
       if(data.events.length<256) {
         replay=false;
         if(SETTLED.includes(data.status)) {
@@ -906,7 +1050,8 @@ async function watch(version, token, cursor=0, replay=false) {
   } catch(e) {
     if (token===epoch) {
       error(t("error.reconnect",{message:serverText(e.message)}));
-      setTimeout(()=>{if(token===epoch) watch(version,token,cursor,replay);},1100);
+      const notice=$("notice").textContent;
+      setTimeout(()=>{if(token===epoch) watch(version,token,cursor,replay,notice);},1100);
     }
   }
 }
@@ -916,6 +1061,8 @@ function openVersion(version, fresh=false) {
   else Object.assign(versions.get(version.id),version);
   version=versions.get(version.id);
   version.cursor=0;
+  version.progress={};
+  error("");
   version.trackLoad=null;
   version.mix=["complete","stopped"].includes(version.status) ? "track" : "preview";
   displayVersion(version,fresh);
@@ -939,6 +1086,7 @@ function displayVersion(version, fresh=false) {
   $("download-box").hidden=!version;
   $("seed").textContent=version?t("now.seed",{seed:version.options.seed}):"";
   $("trace").replaceChildren();
+  clearTimeout(playbackTimer); playbackTimer=undefined;
   timeline=[]; firstAudio=undefined; windowDecoded=false;
   drawTimeline();
   setMetadata({});
@@ -1062,6 +1210,7 @@ async function withReplayMix(action) {
 }
 
 $("play").onclick=(event)=>{
+  cancelAutoplay();
   if (event.isTrusted && !player.requested) mark("audio_play_requested");
   secureAudioNotice();
   if (player.requested) player.toggle().catch((e)=>error(e.message));
@@ -1071,6 +1220,7 @@ $("play").onclick=(event)=>{
   }
 };
 $("replay").onclick=()=>{
+  cancelAutoplay();
   const ready = player.initialize();
   withReplayMix(async () => { await ready; await player.replay(); });
 };
@@ -1428,6 +1578,23 @@ function askInstall(then) {
   $("cover-install").showModal();
 }
 $("cover-close").onclick=()=>{ afterInstall=null; $("cover-install").close(); };
+$("cover-auto").onclick=async()=>{
+  const button=$("cover-auto"), note=$("cover-setup-note");
+  button.disabled=$("cover-check").disabled=true;
+  try {
+    const existing=await (await api("/api/cover")).json();
+    if(existing.ready) $("cover-folder").value=existing.folder;
+    else {
+      for(const step of ["SheetSage2","MERT-v2-FullSong","environment"]) {
+        note.textContent=t("cover.setup.installing",{step:step==="environment"?"Python":step});
+        const state=await (await api("/api/cover/install",{step})).json();
+        $("cover-folder").value=state.folder;
+      }
+    }
+    await $("cover-check").onclick();
+  } catch(e) { note.textContent=serverText(e.message); }
+  finally { button.disabled=$("cover-check").disabled=false; }
+};
 $("cover-check").onclick=async()=>{
   const folder=$("cover-folder").value.trim();
   if(!folder) return;
@@ -1853,6 +2020,7 @@ api("/api/settings").then((response)=>response.json()).then((directories)=>{
 }).catch((failure)=>{
   // The tunnel serves generation and model status. Settings belong to its upstream service.
   if (failure.status===404) {
+    $("songwriter").hidden=$("cover-auto").hidden=true;
     const note=$("directories-note");
     note.dataset.i18n="settings.upstream";
     note.textContent=t("settings.upstream");

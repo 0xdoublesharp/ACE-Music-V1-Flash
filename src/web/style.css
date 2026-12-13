@@ -155,6 +155,14 @@ summary::-webkit-details-marker { display:none }
 
 /* Create */
 form { display:grid; gap:18px }
+#songwriter { margin-bottom:18px; padding:12px 14px; border:1px solid var(--line); border-radius:var(--r-card) }
+#songwriter summary { color:var(--text); font-size:14px; font-weight:600; cursor:pointer }
+.writer-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-top:12px }
+.writer-models { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px }
+.writer-fields .hint { margin:0; overflow-wrap:anywhere }
+.writer-fields .hint:empty { display:none }
+.writer-fields button,#cover-auto { min-height:38px; height:auto; white-space:normal }
+#writer-note[data-error=true] { color:var(--alarm) }
 .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
 .switches { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 14px }
 /* One segmented control for every either-or choice: output mode, score view, list or covers. */
@@ -199,6 +207,13 @@ form { display:grid; gap:18px }
 .advanced .group { display:flex; align-items:center; gap:8px; margin-top:20px; padding-top:16px; border-top:1px solid var(--line); color:var(--dim); font-size:12px; font-weight:600 }
 .advanced .group .quiet { margin-left:auto; height:26px }
 .actions { display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; gap:8px; align-items:center; position:sticky; bottom:-26px; padding:14px 0 26px; margin-bottom:-26px; background:var(--surface) }
+#generation-progress { grid-column:1/-1; height:auto; font-size:13px; font-variant-numeric:tabular-nums; padding-top:4px }
+#generation-progress > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:0 8px }
+#generation-ready { color:#bcbcbc }
+#generation-bar { display:block; width:100%; height:6px; margin:6px 0; border:0; border-radius:6px; overflow:hidden; background:var(--line); accent-color:var(--signal) }
+#generation-bar::-webkit-progress-bar { background:var(--line) }
+#generation-bar::-webkit-progress-value { background:var(--signal) }
+#generation-bar:indeterminate { opacity:.65 }
 #notice { color:var(--alarm); font-size:12.5px; min-height:1em; overflow-wrap:anywhere }
 
 /* Song */
@@ -545,7 +560,7 @@ body.score-expanded { overflow:hidden }
 .steps { margin:0; padding-left:20px; display:grid; gap:12px; font-size:13px; color:var(--text); min-width:0 }
 .steps li { min-width:0; overflow-wrap:anywhere }
 .steps li::marker { color:var(--dim) }
-.steps pre { margin:8px 0 0; padding:10px 12px; background:#000; border-radius:12px; overflow-x:auto; font-size:12px; line-height:1.6; color:var(--text) }
+.steps pre { max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0 0; padding:10px 12px; background:#000; border-radius:12px; overflow-x:auto; font-size:12px; line-height:1.6; color:var(--text) }
 .steps .hint { margin-top:6px }
 .inline { display:flex; gap:8px; margin-top:8px }
 .inline button { flex:none }

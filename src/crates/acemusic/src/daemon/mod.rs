@@ -7,6 +7,7 @@ mod launch;
 mod library;
 mod profile;
 mod proxy;
+mod songwriter;
 mod store;
 mod web_files;
 #[cfg(windows)]

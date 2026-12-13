@@ -8,6 +8,7 @@ class StreamPlayer extends AudioWorkletProcessor {
     this.finished = false;
     this.state = "paused";
     this.cursor = 0;
+    this.gain = 1;
     this.report = 0;
     this.port.onmessage = ({data}) => {
       if (data.kind === "chunk") this.chunks.push(data);
@@ -16,10 +17,11 @@ class StreamPlayer extends AudioWorkletProcessor {
         this.cursor = 0;
       }
       if (data.kind === "play") this.play = data.value;
-      if (data.kind === "seek") { this.position = data.position; this.cursor = 0; }
+      if (data.kind === "seek") { this.position = data.position; this.cursor = 0; this.gain = 1; }
       if (data.kind === "end") this.finished = true;
       if (data.kind === "reset") {
         this.chunks = []; this.position = 0; this.cursor = 0; this.finished = false; this.play = false;
+        this.gain = 1;
         this.state = "paused"; this.port.postMessage({state: "paused", position: 0});
       }
     };
@@ -34,7 +36,8 @@ class StreamPlayer extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     const channels = outputs[0];
     if (!channels.length) return true;
-    const atEnd = this.finished && this.position >= (this.chunks.at(-1)?.end ?? 0);
+    const frontier = this.chunks.at(-1)?.end ?? 0;
+    const atEnd = this.finished && this.position >= frontier;
     let state = this.play ? "buffering" : atEnd ? "ended" : "paused";
     const stride = 48000 / sampleRate;
     if (this.play) {
@@ -46,7 +49,11 @@ class StreamPlayer extends AudioWorkletProcessor {
           if (this.finished) this.play = false;
           break;
         }
-        for (let c = 0; c < channels.length; c++) channels[c][i] = this.sample(frame, Math.min(c, 1));
+        // Ramp to silence over 5 ms only when about to exhaust the live buffer.
+        // If a packet arrives mid-ramp, recover gradually from the current gain.
+        const limit = this.finished ? 1 : Math.max(0, (frontier - frame - 1) / 240);
+        this.gain = Math.min(1, limit, this.gain + stride / 240);
+        for (let c = 0; c < channels.length; c++) channels[c][i] = this.gain * this.sample(frame, Math.min(c, 1));
         this.position += stride;
         state = "playing";
       }

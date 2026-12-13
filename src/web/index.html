@@ -50,8 +50,8 @@
     </div>
   </aside>
   <header class="top">
-    <a class="brand" href="https://acemusic.ai/" target="_blank" rel="noopener"><img src="/logo.jpg" alt="" width="30" height="30"><strong>ACE Music</strong><span class="edition">v1 Flash</span></a>
-    <a class="online" href="https://acemusic.ai/" target="_blank" rel="noopener"><span data-i18n="links.online">体验线上版</span><span aria-hidden="true">↗</span></a>
+    <a class="brand" href="https://acemusic.ai/" target="_blank" rel="noopener noreferrer"><img src="/logo.jpg" alt="" width="30" height="30"><strong>ACE Music</strong><span class="edition">v1 Flash</span></a>
+    <a class="online" href="https://acemusic.ai/" target="_blank" rel="noopener noreferrer"><span>acemusic.ai</span><span aria-hidden="true">↗</span></a>
     <details class="model" id="model-chip" data-state="connecting">
       <summary><span class="lamp" aria-hidden="true"></span><span id="model-state" data-i18n="model.connecting">连接中</span><span id="backend" class="model-parts"></span></summary>
       <div class="model-menu">
@@ -81,6 +81,43 @@
         <button type="button" id="prompts-open" class="quiet glyph" data-i18n-attr="title:prompts.open;aria-label:prompts.open"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h3.5v10H3zM7.5 3H11v10H7.5zM11.8 3.6l2.6.7-2.4 9.1-2.6-.7"/></svg></button>
         <button type="button" id="prompt-save" class="quiet glyph" data-i18n-attr="title:prompts.save;aria-label:prompts.save"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-mark" d="M4.5 2.5h7v11L8 10.6 4.5 13.5z"/><path class="i-done" d="M3.5 8.4 6.6 11.3 12.5 4.8"/></svg></button>
       </div></div>
+      <details class="fold" id="songwriter">
+        <summary data-i18n="writer.title"></summary>
+        <div class="writer-fields">
+          <label><span data-i18n="writer.idea"></span><textarea id="writer-idea" dir="auto" rows="3" maxlength="2000"></textarea></label>
+          <label><span data-i18n="writer.theme"></span><input type="text" id="writer-theme" dir="auto" maxlength="300"></label>
+          <div class="fields">
+            <label><span data-i18n="writer.rhyme"></span><select id="writer-rhyme">
+              <option value="auto" data-i18n="writer.auto"></option>
+              <option value="aabb">AABB</option><option value="abab">ABAB</option>
+              <option value="internal" data-i18n="writer.internal"></option>
+              <option value="free" data-i18n="writer.free"></option>
+            </select></label>
+            <label><span data-i18n="writer.provider"></span><select id="writer-provider" autocomplete="off">
+              <option value="local" data-i18n="writer.local" selected></option>
+              <option value="OpenAI">OpenAI</option>
+              <option value="Claude">Claude</option>
+            </select></label>
+          </div>
+          <div class="writer-models" id="writer-local">
+            <select id="writer-model" dir="ltr" data-i18n-attr="aria-label:writer.model"></select>
+            <button type="button" id="writer-refresh" data-i18n="writer.refresh"></button>
+          </div>
+          <p class="hint" id="writer-availability"></p>
+          <div id="writer-hosted" class="writer-fields" hidden>
+            <label><span data-i18n="writer.modelId"></span><input type="text" id="writer-id" dir="ltr" maxlength="120" spellcheck="false"></label>
+            <label><span data-i18n="writer.key"></span><input type="password" id="writer-key" dir="ltr" autocomplete="off" spellcheck="false"></label>
+            <p class="hint" id="writer-privacy"></p>
+          </div>
+          <button type="button" id="writer-draft" disabled data-i18n="writer.draft"></button>
+          <p id="writer-note" role="status" class="hint"></p>
+          <div class="writer-fields" id="writer-result" hidden>
+            <label><span data-i18n="compose.caption"></span><textarea id="writer-style" dir="auto" rows="3"></textarea></label>
+            <label><span data-i18n="compose.lyrics"></span><textarea id="writer-lyrics" dir="auto" rows="6"></textarea></label>
+            <button type="button" id="writer-apply" class="primary" data-i18n="writer.apply"></button>
+          </div>
+        </div>
+      </details>
       <form id="form" novalidate>
         <div id="reference" class="reference">
           <div class="reference-head"><span data-i18n="reference.label">参考歌曲</span><button type="button" id="reference-clear" class="quiet" hidden data-i18n="reference.clear">移除</button></div>
@@ -135,6 +172,11 @@
           </div>
           <button id="pause" class="icon" data-icon="pause" type="button" disabled data-i18n-attr="title:compose.pause;aria-label:compose.pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-pause" d="M4.5 3.5h2.2v9H4.5zM9.3 3.5h2.2v9H9.3z"/><path class="i-play" d="M5 3.2v9.6L12.8 8z"/></svg></button>
           <button id="stop" class="icon" type="button" disabled data-i18n-attr="title:compose.stop;aria-label:compose.stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6"/></svg></button>
+          <div id="generation-progress" hidden>
+            <div><span id="generation-stage" role="status"></span><span id="generation-value" dir="ltr"></span></div>
+            <progress id="generation-bar" max="100" aria-labelledby="generation-stage"></progress>
+            <span id="generation-ready"></span>
+          </div>
         </div>
         <p id="notice" role="status"></p>
       </form>
@@ -435,20 +477,22 @@
           <div id="cover-setup" class="cover-card">
             <button type="button" id="cover-close" class="quiet close" data-i18n="cover.setup.close">关闭</button>
             <h2 data-i18n="cover.setup.title">先安装 SheetSage2</h2>
-            <p data-i18n="cover.setup.intro">翻唱时，SheetSage2 先把歌曲转成乐谱（旋律与和弦），模型再按乐谱写出新的编曲。它需要你自己下载，放在单独的文件夹和 Python 环境里。</p>
+            <p data-i18n="cover.setup.summary">翻唱时，SheetSage2 先把歌曲转成乐谱（旋律与和弦），模型再按乐谱写出新的编曲。它需要你自己下载，放在单独的文件夹和 Python 环境里。</p>
+            <button id="cover-auto" type="button" class="primary" data-i18n="cover.setup.install"></button>
+            <p id="cover-setup-note" class="hint" role="status"></p>
             <ol class="steps">
               <li><span data-i18n="cover.setup.access">在 Hugging Face 登录，申请访问这两个模型：</span> <span class="links"><a href="https://huggingface.co/m-a-p/SheetSage2" target="_blank" rel="noopener">m-a-p/SheetSage2</a><a href="https://huggingface.co/m-a-p/MERT-v2-FullSong" target="_blank" rel="noopener">m-a-p/MERT-v2-FullSong</a></span></li>
-              <li><span data-i18n="cover.setup.download">新建一个文件夹，在里面下载两个模型（约 2.7 GB）：</span>
+              <li><details class="fold"><summary data-i18n="cover.setup.manual"></summary>
+                <span data-i18n="cover.setup.download">新建一个文件夹，在里面下载两个模型（约 2.7 GB）：</span>
                 <pre><code>hf download m-a-p/SheetSage2 --local-dir SheetSage2
-hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre></li>
-              <li><span data-i18n="cover.setup.env">在同一文件夹里建 Python 3.10 或 3.11 环境，装好依赖。电脑上还需要有 FFmpeg。</span>
+hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong</code></pre>
+              <span data-i18n="cover.setup.env">在同一文件夹里建 Python 3.10 或 3.11 环境，装好依赖。电脑上还需要有 FFmpeg。</span>
                 <pre><code>python3.11 -m venv .venv
 .venv/bin/pip install torch==2.8.0 torchaudio==2.8.0 -r SheetSage2/requirements.txt</code></pre>
-                <p class="hint" data-i18n="cover.setup.cuda">NVIDIA 显卡：PyTorch 按 SheetSage2 页面说明从 CUDA 源安装。Windows 下环境里的 Python 在 .venv\Scripts\python.exe。</p></li>
+                <p class="hint" data-i18n="cover.setup.cuda">NVIDIA 显卡：PyTorch 按 SheetSage2 页面说明从 CUDA 源安装。Windows 下环境里的 Python 在 .venv\Scripts\python.exe。</p></details></li>
               <li><span data-i18n="cover.setup.folder">填入这个文件夹，检查安装：</span>
                 <div class="inline"><input dir="ltr" id="cover-folder" type="text" spellcheck="false" autocomplete="off" data-i18n-attr="placeholder:cover.setup.folder.placeholder"><button type="button" id="cover-check" data-i18n="cover.setup.check">检查</button></div></li>
             </ol>
-            <p id="cover-setup-note" class="hint" role="status"></p>
             <p class="hint" data-i18n="cover.setup.licence">SheetSage2 的权重采用 CC BY-NC 4.0，仅限非商业用途。</p>
           </div>
   </dialog>
