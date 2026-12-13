@@ -2,6 +2,7 @@
 //! Model parameter validation and Session's computation operations stay in Python.
 mod api;
 mod engine;
+mod guard;
 mod launch;
 mod library;
 mod profile;

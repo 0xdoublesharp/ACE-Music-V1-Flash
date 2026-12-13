@@ -26,6 +26,9 @@ pub fn proxy(listener: std::net::TcpListener, upstream: u16) -> Result<i32> {
 
 async fn proxy_request(upstream: u16, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    if let Some(refused) = super::guard::check(&parts) {
+        return refused;
+    }
     let path = parts.uri.path();
     if parts.method == "GET"
         && let Some((media, bytes)) = static_file(path)

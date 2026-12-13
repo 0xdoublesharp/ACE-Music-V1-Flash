@@ -161,6 +161,9 @@ async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
         .await
         .expect("request semaphore stays open");
     let (parts, body) = request.into_parts();
+    if let Some(refused) = super::guard::check(&parts) {
+        return refused;
+    }
     let path = parts.uri.path().to_string();
     let _upload = if path == "/api/library/upload" {
         Some(

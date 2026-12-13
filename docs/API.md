@@ -24,6 +24,7 @@ The service that holds the models answers HTTP on this computer. The page, the d
 | --- | --- |
 | Address | `http://127.0.0.1:23765`. When another program holds that port the service takes the next free one up to 23784; `acemusic ps` prints the address in use. |
 | Reach | The service listens on this computer only. There is no login and no key. To use it from another machine, forward the port yourself, for example with an SSH tunnel. |
+| Host and Origin | To keep web pages in your browser away from the API, the service answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` (any port), and refuses a `POST` whose `Origin` is a different site. Command line tools such as `curl` and an SSH tunnel (`ssh -L`) need nothing extra. A reverse proxy must send a loopback `Host`, or list its own names in `ACEMUSIC_ALLOWED_HOSTS` (comma-separated) when the service starts. |
 | Methods | `GET` reads, `POST` changes. No other method is used. |
 | Bodies | Requests and replies are JSON in UTF-8, except audio, images and uploads. A `POST` with no fields takes `{}` or an empty body. A JSON request is limited to 64 kB. |
 | Start | The API does not start the service. Start it with `acemusic service start` or by opening the desktop app. |
@@ -474,6 +475,7 @@ An error reply is JSON with one field, and `install` in the SheetSage2 case:
 | Status | When |
 | --- | --- |
 | 400 | The request is wrong, or the song named in a `POST` does not exist |
+| 403 | The `Host` is not a loopback name, or a `POST` came from another site's page (see [Basics](#basics)) |
 | 404 | The song named in a `GET` does not exist (`{"error": "unknown session or range"}`), or the path is not part of the API (an HTML page) |
 | 409 | SheetSage2 is needed and not installed |
 | 502 | A model process failed while handling the request |
