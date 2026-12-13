@@ -120,7 +120,7 @@ fn environment_note(reported: Option<&str>) -> Option<String> {
     let reported = reported?;
     let wanted = std::env::var_os("ACEMUSIC_PYTHON")
         .map(std::path::PathBuf::from)
-        .or_else(acemusic::runtime::checkout_python)?;
+        .or_else(acemusic::runtime::preferred_python)?;
     let same = wanted
         .canonicalize()
         .ok()

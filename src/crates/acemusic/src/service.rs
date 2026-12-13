@@ -613,11 +613,12 @@ pub fn python_engine() -> Command {
 
 /// Locate the package's Python environment without starting model processes.
 pub fn python_command() -> Command {
-    // A source checkout runs its own code, before a managed runtime's installed snapshot.
+    // A source checkout's own environment runs its code, before a managed
+    // runtime's installed snapshot; an inherited activated environment ranks
+    // below the managed runtime, which is known to hold the package.
     let interpreter = env::var_os("ACEMUSIC_PYTHON")
         .map(PathBuf::from)
-        .or_else(acemusic::runtime::checkout_python)
-        .or_else(acemusic::runtime::ready_python)
+        .or_else(acemusic::runtime::preferred_python)
         .unwrap_or_else(|| {
             // Wheels install the native binary beside their Python interpreter. Preserve
             // that environment even when the user invokes its absolute path without activation.

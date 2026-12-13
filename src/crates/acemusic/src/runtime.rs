@@ -86,16 +86,41 @@ pub fn ready_python() -> Option<PathBuf> {
     ready_at(&root())
 }
 
-/// The interpreter the user already activated or keeps beside the checkout.
+/// The source checkout containing `cwd`, if any.
 ///
-/// A checkout runs its own code, so its own environment comes before a managed runtime that
-/// holds an installed snapshot of that code - and before uv is asked to build one. Installers
-/// disagree on the variable they set (`VIRTUAL_ENV` for venv and uv, `CONDA_PREFIX` for
-/// conda, which sets neither of the others), so all of them are read. Without this a conda
-/// session looked like "no environment at all" and every command started a full uv download.
-pub fn checkout_python() -> Option<PathBuf> {
-    let cwd = env::current_dir().ok()?;
-    let checkout = cwd.ancestors().find(|p| p.join("acemusic").is_dir())?;
+/// A folder that merely contains an `acemusic` directory is not a checkout: the
+/// installed program creates data folders of that name, and treating one as a
+/// checkout let an unrelated activated environment (a conda base, say) stand in
+/// for the managed runtime. The engine module and the project file together are
+/// what a real checkout has.
+fn checkout_root_from(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .find(|p| p.join("acemusic/engine.py").is_file() && p.join("pyproject.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn checkout_root() -> Option<PathBuf> {
+    checkout_root_from(&env::current_dir().ok()?)
+}
+
+/// The environment kept beside the checkout. A checkout runs its own code, so its
+/// own environment comes before a managed runtime that holds an installed
+/// snapshot of that code.
+fn checkout_venv_python() -> Option<PathBuf> {
+    environment_python(&checkout_root()?.join(".venv"))
+}
+
+/// The interpreter the user activated in a shell inside the checkout.
+///
+/// Installers disagree on the variable they set (`VIRTUAL_ENV` for venv and uv,
+/// `CONDA_PREFIX` for conda, which sets neither of the others), so all of them
+/// are read. Without this a conda session looked like "no environment at all"
+/// and every command started a full uv download. But an activated environment is
+/// only a guess about intent - a conda base has no `acemusic` package - so it
+/// ranks below a ready managed runtime; `ACEMUSIC_PYTHON` remains the explicit
+/// way to choose a developer environment over the managed one.
+fn activated_checkout_python() -> Option<PathBuf> {
+    checkout_root()?;
     for variable in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
         if let Some(prefix) = env::var_os(variable)
             && let Some(python) = environment_python(Path::new(&prefix))
@@ -103,18 +128,40 @@ pub fn checkout_python() -> Option<PathBuf> {
             return Some(python);
         }
     }
-    environment_python(&checkout.join(".venv"))
+    None
 }
 
-/// Keep explicit developer interpreter choices and source checkouts. Native
-/// installations take precedence over an unrelated activated environment once their
-/// managed runtime is ready.
+fn choose_python(
+    checkout_venv: Option<PathBuf>,
+    ready: Option<PathBuf>,
+    activated: Option<PathBuf>,
+) -> Option<PathBuf> {
+    checkout_venv.or(ready).or(activated)
+}
+
+/// The interpreter a launch should use when `ACEMUSIC_PYTHON` does not name one:
+/// the checkout's own environment, then the ready managed runtime, then an
+/// environment activated inside the checkout.
+pub fn preferred_python() -> Option<PathBuf> {
+    choose_python(
+        checkout_venv_python(),
+        ready_python(),
+        activated_checkout_python(),
+    )
+}
+
+/// Keep explicit developer interpreter choices and the checkout's own
+/// environment. A ready managed runtime takes precedence over an inherited
+/// activated environment, which may not hold the package at all.
 pub fn prepare_for_launch(progress: impl FnMut(&str)) -> Result<Option<PathBuf>> {
-    if env::var_os("ACEMUSIC_PYTHON").is_some() || checkout_python().is_some() {
+    if env::var_os("ACEMUSIC_PYTHON").is_some() || checkout_venv_python().is_some() {
         return Ok(None);
     }
     if let Some(python) = ready_python() {
         return Ok(Some(python));
+    }
+    if activated_checkout_python().is_some() {
+        return Ok(None);
     }
     // Earlier wheels installed the native program beside Python. Keep those
     // working environments usable, including a symlink to the installed CLI.
@@ -717,6 +764,47 @@ mod tests {
         assert_eq!(ready_at(&root), Some(python.clone()));
         fs::remove_file(python).unwrap();
         assert!(ready_at(&root).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_ready_managed_runtime_beats_an_inherited_conda_environment() {
+        // Issue #65: `service start` from a conda-activated shell resolved the
+        // conda base interpreter, which has no `acemusic` package, instead of
+        // the ready managed runtime.
+        let ready = PathBuf::from("/runtime/venv/Scripts/python.exe");
+        let conda = PathBuf::from("/miniconda3/python.exe");
+        assert_eq!(
+            choose_python(None, Some(ready.clone()), Some(conda.clone())),
+            Some(ready)
+        );
+        // The checkout's own environment still runs the checkout's code, and an
+        // activated environment remains the fallback before any download.
+        let venv = PathBuf::from("/checkout/.venv/Scripts/python.exe");
+        assert_eq!(
+            choose_python(
+                Some(venv.clone()),
+                Some(PathBuf::from("/runtime/venv/Scripts/python.exe")),
+                Some(conda.clone())
+            ),
+            Some(venv)
+        );
+        assert_eq!(choose_python(None, None, Some(conda.clone())), Some(conda));
+        assert_eq!(choose_python(None, None, None), None);
+    }
+
+    #[test]
+    fn only_a_real_source_tree_counts_as_a_checkout() {
+        let root = env::temp_dir().join(format!("acemusic-checkout-{}", uuid::Uuid::new_v4()));
+        let nested = root.join("a/b");
+        fs::create_dir_all(root.join("acemusic")).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        // A data folder named `acemusic` is not a checkout.
+        assert_eq!(checkout_root_from(&nested), None);
+        fs::write(root.join("acemusic/engine.py"), "").unwrap();
+        assert_eq!(checkout_root_from(&nested), None);
+        fs::write(root.join("pyproject.toml"), "").unwrap();
+        assert_eq!(checkout_root_from(&nested), Some(root.clone()));
         fs::remove_dir_all(root).unwrap();
     }
 
