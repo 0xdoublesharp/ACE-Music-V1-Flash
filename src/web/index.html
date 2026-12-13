@@ -72,20 +72,37 @@
         <button type="button" id="prompts-open" class="quiet glyph" data-i18n-attr="title:prompts.open;aria-label:prompts.open"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h3.5v10H3zM7.5 3H11v10H7.5zM11.8 3.6l2.6.7-2.4 9.1-2.6-.7"/></svg></button>
         <button type="button" id="prompt-save" class="quiet glyph" data-i18n-attr="title:prompts.save;aria-label:prompts.save"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-mark" d="M4.5 2.5h7v11L8 10.6 4.5 13.5z"/><path class="i-done" d="M3.5 8.4 6.6 11.3 12.5 4.8"/></svg></button>
       </div></div>
-      <details class="fold" id="songwriter">
+      <details class="fold" id="songwriter" open>
         <summary data-i18n="writer.title"></summary>
         <div class="writer-fields">
-          <label><span data-ds="writerMode"></span><select id="writer-mode">
-            <option value="song" data-ds="song"></option><option value="instrumental" data-ds="instrumental"></option>
-          </select></label>
-          <label><span data-i18n="writer.idea"></span><textarea id="writer-idea" dir="auto" rows="3" maxlength="2000"></textarea></label>
-          <label><span data-i18n="writer.theme"></span><input type="text" id="writer-theme" dir="auto" maxlength="300"></label>
+          <div class="writer-row">
+            <label for="writer-idea" data-i18n="writer.idea"></label>
+            <button type="button" id="voice-toggle" aria-expanded="false" aria-controls="voice-settings">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg>
+              <span data-ds="dictate"></span>
+            </button>
+          </div>
+          <div id="voice-settings" hidden>
+            <label><span data-ds="speechModel"></span><select id="voice-model" dir="ltr"></select></label>
+            <label for="voice-target" data-ds="voiceTarget"></label>
+            <div class="writer-models">
+              <select id="voice-target">
+                <option value="idea" data-i18n="writer.idea"></option>
+                <option value="theme" data-i18n="writer.theme"></option>
+                <option value="caption" data-i18n="compose.caption"></option>
+                <option value="lyrics" data-i18n="compose.lyrics"></option>
+              </select>
+              <button type="button" id="voice-record" disabled data-ds="record"></button>
+            </div>
+            <div class="writer-row">
+              <span class="hint" id="voice-note" role="status"></span>
+              <button type="button" id="voice-cancel" hidden data-ds="cancel"></button>
+            </div>
+          </div>
+          <textarea id="writer-idea" dir="auto" rows="3" maxlength="2000"></textarea>
           <div class="fields">
-            <label><span data-i18n="writer.rhyme"></span><select id="writer-rhyme">
-              <option value="auto" data-i18n="writer.auto"></option>
-              <option value="aabb">AABB</option><option value="abab">ABAB</option>
-              <option value="internal" data-i18n="writer.internal"></option>
-              <option value="free" data-i18n="writer.free"></option>
+            <label><span data-ds="writerMode"></span><select id="writer-mode">
+              <option value="song" data-ds="song"></option><option value="instrumental" data-ds="instrumental"></option>
             </select></label>
             <label><span data-i18n="writer.provider"></span><select id="writer-provider" autocomplete="off">
               <option value="local" data-i18n="writer.local" selected></option>
@@ -97,15 +114,33 @@
             <select id="writer-model" dir="ltr" data-i18n-attr="aria-label:writer.model"></select>
             <button type="button" id="writer-refresh" data-i18n="writer.refresh"></button>
           </div>
+          <button type="button" class="quiet" id="writer-auto" hidden data-ds="autoWriter"></button>
           <p class="hint" id="writer-availability"></p>
           <div id="writer-hosted" class="writer-fields" hidden>
             <label><span data-i18n="writer.modelId"></span><input type="text" id="writer-id" dir="ltr" maxlength="120" spellcheck="false"></label>
             <label><span data-i18n="writer.key"></span><input type="password" id="writer-key" dir="ltr" autocomplete="off" spellcheck="false"></label>
             <p class="hint" id="writer-privacy"></p>
           </div>
-          <button type="button" id="writer-draft" disabled data-i18n="writer.draft"></button>
+          <details class="fold" id="writer-options">
+            <summary><span data-i18n="writer.theme"></span> · <span data-i18n="writer.rhyme"></span></summary>
+            <div class="writer-fields">
+              <label><span data-i18n="writer.theme"></span><input type="text" id="writer-theme" dir="auto" maxlength="300"></label>
+              <label><span data-i18n="writer.rhyme"></span><select id="writer-rhyme">
+                <option value="auto" data-i18n="writer.auto"></option>
+                <option value="aabb">AABB</option><option value="abab">ABAB</option>
+                <option value="internal" data-i18n="writer.internal"></option>
+                <option value="free" data-i18n="writer.free"></option>
+              </select></label>
+            </div>
+          </details>
+          <div class="writer-row">
+            <button type="button" class="primary" id="writer-draft" disabled data-i18n="writer.draft"></button>
+            <button type="button" id="writer-undo" hidden data-ds="undo"></button>
+          </div>
           <p id="writer-note" role="status" class="hint"></p>
-          <div class="writer-fields" id="writer-result" hidden>
+          <details class="fold" id="writer-result" hidden>
+            <summary data-ds="reviewDraft"></summary>
+            <div class="writer-fields">
             <label><span data-i18n="compose.caption"></span><textarea id="writer-style" dir="auto" rows="3"></textarea></label>
             <label><span data-i18n="compose.lyrics"></span><textarea id="writer-lyrics" dir="auto" rows="6"></textarea></label>
             <div id="writer-analysis">
@@ -114,7 +149,8 @@
               <p class="hint" id="writer-warning" data-ds="hosted" hidden></p>
             </div>
             <button type="button" id="writer-apply" class="primary" data-i18n="writer.apply"></button>
-          </div>
+            </div>
+          </details>
         </div>
       </details>
       <form id="form" novalidate>

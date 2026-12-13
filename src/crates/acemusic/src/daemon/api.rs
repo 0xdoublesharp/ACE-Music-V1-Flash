@@ -197,7 +197,9 @@ async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
     } else {
         None
     };
-    let limit = if path == "/api/ds/project" {
+    let limit = if path == "/api/songwriter/dictate" {
+        super::dictation::MAX_BYTES
+    } else if path == "/api/ds/project" {
         524_288
     } else if path == "/api/library/upload" {
         300_000_000
@@ -309,7 +311,10 @@ fn dispatch(
     if !matches!(method, "GET" | "POST") {
         bail!("Not found");
     }
-    let data = if method == "POST" && !path.ends_with("/cover") && path != "/api/library/upload" {
+    let data = if method == "POST"
+        && !path.ends_with("/cover")
+        && !matches!(path, "/api/library/upload" | "/api/songwriter/dictate")
+    {
         if body.is_empty() {
             json!({})
         } else {
@@ -528,20 +533,34 @@ fn dispatch(
             return Ok(reply);
         }
         ("GET", "/api/songwriter/models") => super::songwriter::models(),
-        ("POST", "/api/songwriter/draft") => {
-            let _slot = if matches!(data["provider"].as_str(), Some("LM Studio" | "Ollama")) {
+        ("GET", "/api/songwriter/voices") => super::dictation::models(&saved_settings()),
+        ("POST", "/api/songwriter/draft" | "/api/songwriter/dictate") => {
+            let dictate = path == "/api/songwriter/dictate";
+            let _slot = if dictate
+                || matches!(data["provider"].as_str(), Some("LM Studio" | "Ollama"))
+            {
                 let _admission = app.admission.lock().unwrap();
                 app.require_ready()?;
                 if app.assigned.load(Ordering::Acquire)
                     || app.store.lock().unwrap().iter().any(|job| job.enqueued)
                 {
-                    bail!("Wait for music generation to finish before drafting locally");
+                    bail!(
+                        "Wait for music generation to finish before drafting or transcribing locally"
+                    );
                 }
                 Some(super::songwriter::reserve_local()?)
             } else {
                 None
             };
-            super::songwriter::draft(&data)?
+            if dictate {
+                super::dictation::transcribe(
+                    &saved_settings(),
+                    query.get("model").context("Choose a speech model")?,
+                    body,
+                )?
+            } else {
+                super::songwriter::draft(&data)?
+            }
         }
         ("GET" | "POST", "/api/ds/project") => {
             let workspace = query.get("workspace").context("Choose a project")?;

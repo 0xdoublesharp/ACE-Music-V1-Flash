@@ -284,15 +284,16 @@ async function writerPage({catalog,reply}={}) {
     }
     return controls.get(id);
   };
-  const fields=$('form').elements={caption:$('caption'), lyrics:$('lyrics'), bpm:$('bpm'), duration:$('duration')};
+  const fields=Object.fromEntries(['caption','lyrics','bpm','duration','max_duration','keyscale','timesignature'].map(key=>[key,$(key)]));
+  $('form').elements=fields;
   fields.caption.value='my idea';
   $('writer-result').hidden=true;
   $('writer-mode').value='song';
   $('writer-rhyme').value='auto';
   const projects={id:'A', captures:0, currentId(){return this.id;},capture(){this.captures++;}};
-  const {analyzeLyrics,replaceSection}=await import('../../web/songcraft.js');
+  const songcraft=await import('../../web/songcraft.js');
   const ctx=vm.createContext({
-    $, projects, analyzeLyrics, replaceSection, t:key=>key, ds:key=>key, Event:class {},
+    $, projects, ...songcraft, t:key=>key, ds:key=>key, Event:class {},
     stored:key=>saved.get(key), store:(key,value)=>saved.set(key,value),
     Option:class { constructor(label,value){this.label=label;this.value=value;} },
     async api(path,data) {
@@ -336,11 +337,11 @@ test('local drafting skips unloaded LM Studio models and only Apply replaces the
   assert.equal(fields.lyrics.value,'[Verse]\nDay\nPlay');
 });
 
-test('a cold model or a missing previous choice requires explicit selection', async () => {
+test('the best eligible local writer is selected, but a missing explicit choice is never substituted', async () => {
   const catalog={Ollama:[{id:'big',available:true,loaded:false}]};
   const {$,open,saved}=await writerPage({catalog});
   await open();
-  assert.equal($('writer-draft').disabled,true);
+  assert.equal($('writer-draft').disabled,false);
   const select=$('writer-model');
   select.value=select.options[1].value;
   select.onchange();
@@ -350,6 +351,78 @@ test('a cold model or a missing previous choice requires explicit selection', as
   await $('writer-refresh').onclick();
   assert.equal(select.value,'');
   assert.equal($('writer-draft').disabled,true);
+});
+
+test('LM Studio Qwen 4 wins over a loaded alternative until the user picks another writer',async()=>{
+  const qwen={id:'pro',key:'qwen/qwen4-35b-a3b',available:true,loaded:true};
+  const catalog={'LM Studio':[{id:'tiny',available:true,loaded:true},qwen],Ollama:[{id:'local',available:true,loaded:true}]};
+  const {$,open,requests}=await writerPage({catalog});
+  await open();
+  const picker=$('writer-model');
+  assert.equal(picker.value,JSON.stringify(['LM Studio','pro']));
+  assert.equal(requests.length,0);
+  picker.value=JSON.stringify(['Ollama','local']);picker.onchange();
+  await $('writer-refresh').onclick();
+  await $('writer-draft').onclick();
+  assert.equal(requests[0].model,'local');
+});
+
+test('a single local draft fills empty fields and undo leaves manual edits intact',async()=>{
+  const result={style:'Boom bap',lyrics:'[Verse]\nHey\nDay',bpm:93,duration:90,keyscale:'E minor',timesignature:'4/4'};
+  const {$,open,fields,requests}=await writerPage({reply:()=>result});
+  fields.caption.value='';fields.bpm.value='92';fields.max_duration.value='60';
+  $('writer-idea').value='A train through the city';
+  await open();await $('writer-draft').onclick();
+  assert.equal(fields.caption.value,result.style);
+  assert.equal(fields.lyrics.value,result.lyrics);
+  assert.equal(fields.bpm.value,'92');
+  assert.equal(fields.duration.value,'60');
+  assert.equal(fields.keyscale.value,'E minor');
+  assert.equal(fields.timesignature.value,'4/4');
+  assert.equal(requests[0].bpm,'92');
+  assert.equal(requests[0].max_duration,'60');
+  fields.lyrics.value='My new hook';
+  $('writer-undo').onclick();
+  assert.equal(fields.lyrics.value,'My new hook');
+  assert.equal(fields.bpm.value,'92');
+  assert.equal(fields.caption.value,'');
+  assert.equal(fields.duration.value,'');
+});
+
+test('automatic selection prefers higher precision and passes only the displayed variant to a cold load',async()=>{
+  const catalog={'LM Studio':[
+    {id:'qwen4-small',available:true,loaded:true,bits:4},
+    {id:'qwen4-large',available:true,loaded:false,bits:8,variant:'qwen4-large@8bit',loadable:true},
+  ]};
+  const {$,open,requests}=await writerPage({catalog});
+  await open();
+  assert.equal(requests.length,0);
+  await $('writer-draft').onclick();
+  assert.equal(requests[0].model,'qwen4-large');
+  assert.equal(requests[0].load,true);
+  assert.equal(requests[0].variant,'qwen4-large@8bit');
+});
+
+test('a manually selected variant cannot silently switch on refresh',async()=>{
+  const model={id:'qwen4',available:true,loaded:false,variant:'qwen4@q4',loadable:true};
+  const {$,open}=await writerPage({catalog:{'LM Studio':[model]}});
+  await open();
+  $('writer-model').onchange();
+  model.variant='qwen4@8bit';
+  await $('writer-refresh').onclick();
+  assert.equal($('writer-draft').disabled,true);
+  await $('writer-auto').onclick();
+  assert.equal($('writer-draft').disabled,false);
+});
+
+test('an unavailable preferred model is visible, and only a feasible choice is automatic',async()=>{
+  const catalog={'LM Studio':[{id:'qwen4',available:false,required_bytes:80e9,free_bytes:40e9,size_bytes:60e9}],
+    Ollama:[{id:'translateGemma',available:true},{id:'inkling-2-mini',available:true}]};
+  const {$,open,requests}=await writerPage({catalog});
+  await open();
+  assert.equal($('writer-model').value,JSON.stringify(['Ollama','inkling-2-mini']));
+  assert.ok($('writer-model').options.some(item=>item.label.includes('qwen4')));
+  assert.equal(requests.length,0);
 });
 
 test('hosted drafting is opt-in and clears the key after one request', async () => {

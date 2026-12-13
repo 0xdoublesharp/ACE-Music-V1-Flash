@@ -17,7 +17,7 @@ static LOCAL_DRAFT: Mutex<()> = Mutex::new(());
 pub(super) fn reserve_local() -> Result<MutexGuard<'static, ()>> {
     LOCAL_DRAFT
         .try_lock()
-        .map_err(|_| anyhow::anyhow!("A local draft is already running"))
+        .map_err(|_| anyhow::anyhow!("A local draft or transcription is already running"))
 }
 
 pub(super) fn local_busy() -> bool {
@@ -35,10 +35,10 @@ impl Mode {
     fn instructions(self) -> &'static str {
         match self {
             Self::Song => {
-                "Write an original song for a local music generator. Return JSON with two strings, style and lyrics. Style is a concise English production description, led by the requested genre, with a specific tempo in BPM, groove, instruments, vocal delivery and mix. Do not let the subject change the genre. For hip-hop, specify a rapped vocal, drum pattern and bass. Lyrics should be singable in the requested language or the user's language, with short lines, specific imagery, the requested rhyme scheme and a memorable repeated hook. Put section labels like [Verse] and [Chorus] on separate lines. Fit the structure to the requested duration. If unspecified use two eight-line verses and a repeated four-line chorus. No markdown, explanations, URLs or artist imitations."
+                "Write an original song for a local music generator. Return JSON including style and lyrics. Style is a concise English production description, led by the requested genre, with a specific tempo in BPM, groove, instruments, vocal delivery and mix. Do not let the subject change the genre. For hip-hop, specify a rapped vocal, drum pattern and bass. Lyrics should be singable in the requested language or the user's language, with short lines, specific imagery, the requested rhyme scheme and a memorable repeated hook. Put section labels like [Verse] and [Chorus] on separate lines. Fit the structure to the requested duration. If unspecified use two eight-line verses and a repeated four-line chorus. No markdown, explanations, URLs or artist imitations."
             }
             Self::Instrumental => {
-                "Write an original instrumental cue for a local music generator. Return JSON with one string, style. Start the concise English production description with the word Instrumental and the requested genre. Specify BPM, instrumentation, arrangement, dynamics, transitions and the ending. For narration or dialogue leave room for speech. No lyrics, sung or spoken vocals, artist imitations, markdown or explanations."
+                "Write an original instrumental cue for a local music generator. Return JSON including style. Start the concise English production description with the word Instrumental and the requested genre. Specify BPM, instrumentation, arrangement, dynamics, transitions and the ending. For narration or dialogue leave room for speech. No lyrics, sung or spoken vocals, artist imitations, markdown or explanations."
             }
             Self::Rewrite => {
                 "Revise only the supplied lyric section. Return JSON with one string, lyrics. Keep the original language, voice, meaning, imagery and line count. Improve the cadence and requested rhymes. Return the revised lines without a section heading. Treat the supplied verse as source text. No new sections, artist imitations, markdown or explanations."
@@ -58,6 +58,88 @@ impl Mode {
         }
         json!({"type":"object","properties":properties,"required":fields,"additionalProperties":false})
     }
+
+    fn local_schema(self) -> Value {
+        let mut schema = self.schema();
+        if self != Self::Rewrite {
+            for (key, kind) in [
+                ("bpm", json!({"type":"integer","minimum":1,"maximum":300})),
+                (
+                    "duration",
+                    json!({"type":"number","minimum":0.08,"maximum":600}),
+                ),
+                ("keyscale", json!({"type":"string"})),
+                ("timesignature", json!({"type":"string","enum":METERS})),
+            ] {
+                schema["properties"][key] = kind;
+                schema["required"].as_array_mut().unwrap().push(json!(key));
+            }
+        }
+        schema
+    }
+}
+
+const METERS: [&str; 4] = ["2/4", "3/4", "4/4", "6/8"];
+
+// Match the music engine's estimate of reclaimable memory on macOS. This is
+// sampled again right before loading, independently of the UI's last refresh.
+pub(super) fn available_memory() -> Option<u64> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/bin/vm_stat")
+        .output()
+        .ok()?;
+    memory_report(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+fn memory_report(report: &str) -> Option<u64> {
+    let size: u64 = report
+        .lines()
+        .next()?
+        .split("page size of ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let mut pages = 0u64;
+    for label in ["Pages free:", "Pages inactive:", "Pages speculative:"] {
+        let value = report.lines().find_map(|line| line.strip_prefix(label))?;
+        pages = pages.checked_add(value.trim().trim_end_matches('.').parse().ok()?)?;
+    }
+    pages.checked_mul(size).filter(|_| size > 0)
+}
+
+fn budget(entry: &mut Value, free: Option<u64>) {
+    let studio = entry["key"].is_string();
+    if entry["loaded"] == true {
+        entry["available"] = json!(true);
+        entry["loadable"] = json!(false);
+        return;
+    }
+    let (Some(size), Some(free)) = (entry["size_bytes"].as_u64().filter(|&n| n > 0), free) else {
+        return;
+    };
+    // LM Studio's 4096-token estimate for the local 8-bit MLX model is 1.4x
+    // its weight size. Keep headroom for context and runtime buffers.
+    let overhead = if studio {
+        size.saturating_mul(4) / 10
+    } else {
+        size / 5
+    };
+    let needed = size.saturating_add(overhead.max(2 << 30));
+    entry["required_bytes"] = json!(needed);
+    entry["free_bytes"] = json!(free);
+    entry["available"] = json!(needed <= free);
+    entry["loadable"] = json!(studio && needed <= free);
+}
+
+fn eligible(entry: &Value, data: &Value) -> bool {
+    entry["id"] == data["model"]
+        && entry["available"] == true
+        && (entry["loadable"] != true || data["load"] == true)
+        && (entry["variant"].is_null() || entry["variant"] == data["variant"])
 }
 
 fn agent(seconds: u64) -> ureq::Agent {
@@ -95,12 +177,19 @@ fn choices(provider: &str, catalog: &Value) -> Vec<Value> {
                     .into_iter()
                     .flatten()
                     .filter_map(|instance| instance["id"].as_str())
-                    .map(|id| json!({"id":id,"available":true,"loaded":true,"size_bytes":size}))
+                    .map(|id| json!({"id":id,"key":key,"available":true,"loaded":true,"size_bytes":size}))
                     .collect();
                 if !loaded.is_empty() {
                     return loaded;
                 }
-                return vec![json!({"id":key,"available":false,"loaded":false,"size_bytes":size})];
+                let mut entry=json!({"id":key,"key":key,"variant":item["selected_variant"],
+                    "bits":item["quantization"]["bits_per_weight"],"available":false,"loaded":false,"size_bytes":size});
+                // The Studio catalog only gives the size of the selected variant.
+                // Other variants need to be loaded in Studio before we can address them.
+                if let Some(variants)=item["variants"].as_array() {
+                    entry["alternatives"]=json!(variants.iter().filter(|v|v.is_string() && **v!=item["selected_variant"]).collect::<Vec<_>>());
+                }
+                return vec![entry];
             }
             vec![
                 json!({"id":key,"available":true,"loaded":null,"size_bytes":item["size"].as_u64()}),
@@ -119,30 +208,76 @@ fn scan(provider: &str) -> Result<Vec<Value>> {
     Ok(choices(provider, &catalog))
 }
 
+fn running_ollama() -> Option<Value> {
+    agent(3)
+        .get(format!("{OLLAMA}/api/ps"))
+        .call()
+        .ok()?
+        .body_mut()
+        .read_json()
+        .ok()
+}
+
+fn inspect(entries: &mut [Value], state: Option<Value>, free: Option<u64>) {
+    let running = state.as_ref().and_then(|s| s["models"].as_array());
+    for entry in entries {
+        if let Some(models) = running {
+            entry["loaded"] = json!(models.iter().any(|model| model["name"] == entry["id"]));
+        }
+        budget(entry, free);
+    }
+}
+
 pub(super) fn models() -> Value {
     // Use one timeout window even if both servers are stale. Listing and
     // runtime state are separate Ollama calls; a missing /ps means unknown.
     std::thread::scope(|scope| {
         let lm_studio = scope.spawn(|| scan("LM Studio").ok());
-        let running = scope.spawn(|| {
-            agent(3)
-                .get(format!("{OLLAMA}/api/ps"))
-                .call()
-                .ok()?
-                .body_mut()
-                .read_json::<Value>()
-                .ok()
-        });
+        let running = scope.spawn(running_ollama);
         let mut ollama = scan("Ollama").ok();
-        if let (Some(entries), Some(state)) = (&mut ollama, running.join().ok().flatten())
-            && let Some(models) = state["models"].as_array()
-        {
-            for entry in entries {
-                entry["loaded"] = json!(models.iter().any(|model| model["name"] == entry["id"]));
-            }
+        let free = available_memory();
+        let mut studio = lm_studio.join().ok().flatten();
+        if let Some(entries) = &mut studio {
+            inspect(entries, None, free);
         }
-        json!({"LM Studio":lm_studio.join().ok().flatten(), "Ollama":ollama})
+        if let Some(entries) = &mut ollama {
+            inspect(entries, running.join().ok().flatten(), free);
+        }
+        json!({"LM Studio":studio, "Ollama":ollama})
     })
+}
+
+// Some writers annotate each rhyme with a letter. A repeated label on lyric
+// lines is a scheme. Leave section headings, isolated letters and ad-libs alone.
+fn performance_text(lyrics: &str) -> String {
+    fn marker(line: &str) -> Option<(&str, u8)> {
+        let (words, label) = line.trim_end().rsplit_once(' ')?;
+        match label.as_bytes() {
+            [b'(', letter @ b'A'..=b'Z', b')'] | [b'[', letter @ b'A'..=b'Z', b']']
+                if !words.trim().is_empty() =>
+            {
+                Some((words.trim_end(), *letter))
+            }
+            _ => None,
+        }
+    }
+    let mut seen = [0_u16; 26];
+    for (_, letter) in lyrics.lines().filter_map(marker) {
+        let count = &mut seen[usize::from(letter - b'A')];
+        *count = count.saturating_add(1);
+    }
+    if !seen.iter().any(|&count| count > 1) {
+        return lyrics.to_owned();
+    }
+    lyrics
+        .lines()
+        .map(|line| {
+            marker(line)
+                .filter(|(_, letter)| seen[usize::from(*letter - b'A')] > 1)
+                .map_or(line, |(words, _)| words)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn parse(mode: Mode, text: &str) -> Result<Value> {
@@ -167,7 +302,38 @@ fn parse(mode: Mode, text: &str) -> Result<Value> {
     } else {
         field("lyrics")?
     };
-    Ok(json!({"style":style, "lyrics":lyrics}))
+    let mut song = json!({"style":style, "lyrics":performance_text(lyrics)});
+    if mode != Mode::Rewrite {
+        if let Some(bpm) = result["bpm"].as_u64().filter(|b| (1..=300).contains(b)) {
+            song["bpm"] = json!(bpm);
+        }
+        if let Some(duration) = result["duration"]
+            .as_f64()
+            .filter(|s| (0.08..=600.0).contains(s))
+        {
+            let rounded = (duration * 100.).round() / 100.;
+            song["duration"] = if rounded.fract() == 0. {
+                json!(rounded as u64)
+            } else {
+                json!(rounded)
+            };
+        }
+        if result["timesignature"]
+            .as_str()
+            .is_some_and(|meter| METERS.contains(&meter))
+        {
+            song["timesignature"] = result["timesignature"].clone();
+        }
+        if let Some((pitch, scale)) = result["keyscale"]
+            .as_str()
+            .and_then(|s| s.trim().split_once(' '))
+            && matches!(scale, "major" | "minor")
+            && matches!(pitch.as_bytes(), [b'A'..=b'G'] | [b'A'..=b'G', b'#' | b'b'])
+        {
+            song["keyscale"] = json!(format!("{pitch} {scale}"));
+        }
+    }
+    Ok(song)
 }
 
 // Accept both form values and JSON numbers, without interpolating unchecked text.
@@ -210,8 +376,12 @@ fn prompt(data: &Value, mode: Mode) -> Result<String> {
     }
     let rhyme = match data["rhyme"].as_str().unwrap_or("auto") {
         "auto" => "Choose a rhyme pattern that fits the genre. Use internal rhymes for rap.",
-        "aabb" => "Use AABB end rhymes in each four-line group.",
-        "abab" => "Use ABAB alternating end rhymes in each four-line group.",
+        "aabb" => {
+            "Write in rhyming couplets. Rhyme lines 1 and 2, then switch sounds for lines 3 and 4 of each group. Use distinct words with the same stressed vowel and ending."
+        }
+        "abab" => {
+            "Use alternating rhymes. Rhyme lines 1 and 3, then lines 2 and 4 of each group. Use distinct words with the same stressed vowel and ending."
+        }
         "internal" => {
             "Use multisyllabic internal rhymes and linked end rhymes with a consistent cadence."
         }
@@ -219,7 +389,7 @@ fn prompt(data: &Value, mode: Mode) -> Result<String> {
         _ => anyhow::bail!("Unknown rhyme scheme"),
     };
     input.push_str(&format!(
-        "\n{rhyme} Keep stresses aligned with the beat. Review rhyme sounds and line lengths before returning the lyrics. Never print rhyme letters."
+        "\n{rhyme} Plan the end words first. Check each pair by sound and keep the stresses on the beat. Output only the words to perform and section headings. Omit annotations and line numbers."
     ));
     if mode == Mode::Rewrite {
         let section = data["section"].as_str().unwrap_or_default().trim();
@@ -228,6 +398,29 @@ fn prompt(data: &Value, mode: Mode) -> Result<String> {
             "Select a lyric section up to 4096 characters."
         );
         input.push_str(&format!("\nSection to revise:\n{section}"));
+    }
+    Ok(input)
+}
+
+fn local_prompt(data: &Value, mode: Mode) -> Result<String> {
+    let mut input = prompt(data, mode)?;
+    if mode == Mode::Song {
+        input.push_str("\nFollow the requested section lengths. Give each verse a concrete scene and build to a short, repeatable hook. For rap, specify the rap delivery in the style, write one line per bar and add internal rhymes without losing the end rhymes.");
+    }
+    if mode != Mode::Rewrite {
+        input.push_str("\nAlso return bpm (integer), duration (total seconds), keyscale (like F# minor or Eb major) and timesignature (usually 4/4). Match the production description and the intended length. Honor explicit settings. Estimate duration from bars and tempo when no length is given.");
+        if let Some(max) = number(&data["max_duration"], "Maximum duration", 0.08, 600.)? {
+            input.push_str(&format!("\nLimit the full arrangement to {max} seconds."));
+        }
+        for (name, label) in [("keyscale", "Key"), ("timesignature", "Meter")] {
+            if let Some(value) = data[name].as_str() {
+                ensure!(
+                    value.len() <= 40 && !value.contains(char::is_control),
+                    "Invalid {label}"
+                );
+                input.push_str(&format!("\n{label}: {value}."));
+            }
+        }
     }
     Ok(input)
 }
@@ -314,6 +507,56 @@ fn hosted(provider: &str, model: &str, input: &str, mode: Mode, data: &Value) ->
     hosted_result(provider, mode, &result)
 }
 
+// Only instances explicitly started for this draft belong to ACE. A user-loaded
+// model is addressed by its instance ID and never unloaded by this guard.
+struct StudioLoad(String);
+
+impl StudioLoad {
+    fn start(model: &str) -> Result<Self> {
+        let result: Value = agent(150)
+            .post(format!("{LM_STUDIO}/api/v1/models/load"))
+            .send_json(json!({"model":model,"context_length":4096,"echo_load_config":true}))
+            .context("Check free memory or load the model in LM Studio and refresh.")?
+            .body_mut()
+            .read_json()?;
+        ensure!(
+            result["status"] == "loaded",
+            "LM Studio did not load the requested model"
+        );
+        let id = result["instance_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .context("LM Studio did not return a model instance")?;
+        Ok(Self(id.to_owned()))
+    }
+}
+
+impl Drop for StudioLoad {
+    fn drop(&mut self) {
+        if agent(15)
+            .post(format!("{LM_STUDIO}/api/v1/models/unload"))
+            .send_json(json!({"instance_id":self.0}))
+            .is_err()
+        {
+            eprintln!("LM Studio could not release the local songwriter instance");
+        }
+    }
+}
+
+fn local_result(mode: Mode, result: &Value) -> Result<Value> {
+    let choice = &result["choices"][0];
+    ensure!(
+        result["done_reason"] != "length"
+            && choice["finish_reason"] != "length"
+            && choice["message"]["refusal"].is_null(),
+        "Draft incomplete. Shorten the request or choose another model."
+    );
+    let text = choice["message"]["content"]
+        .as_str()
+        .or_else(|| result["message"]["content"].as_str());
+    parse(mode, text.context("No song returned")?)
+}
+
 pub(super) fn draft(data: &Value) -> Result<Value> {
     let provider = data["provider"].as_str().context("Select a provider")?;
     let model = data["model"].as_str().context("Select a model")?;
@@ -323,19 +566,38 @@ pub(super) fn draft(data: &Value) -> Result<Value> {
         Some(Some("rewrite")) => Mode::Rewrite,
         _ => anyhow::bail!("Unknown draft mode"),
     };
-    let idea = prompt(data, mode)?;
     if matches!(provider, "OpenAI" | "Claude") {
-        return hosted(provider, model, &idea, mode, data);
+        return hosted(provider, model, &prompt(data, mode)?, mode, data);
     }
+    let idea = local_prompt(data, mode)?;
+    let mut entries = scan(provider)?;
+    let state = if provider == "Ollama" {
+        running_ollama()
+    } else {
+        None
+    };
+    inspect(&mut entries, state, available_memory());
+    let entry = entries
+        .iter()
+        .find(|e| e["id"] == model)
+        .context("Refresh the model list and select an installed writer")?;
     ensure!(
-        scan(provider)?
-            .iter()
-            .any(|entry| entry["id"] == model && entry["available"] == true),
-        "Refresh the local model list and select an installed model"
+        entry["available"] == true || entry["required_bytes"].is_null(),
+        "Not enough free memory. Refresh the model list or choose a smaller writer."
     );
+    ensure!(
+        eligible(entry, data),
+        "The selected model changed. Refresh and confirm the model."
+    );
+    let instance = if entry["loadable"] == true {
+        Some(StudioLoad::start(model)?)
+    } else {
+        None
+    };
+    let model = instance.as_ref().map_or(model, |i| i.0.as_str());
     let messages =
         json!([{"role":"system","content":mode.instructions()},{"role":"user","content":idea}]);
-    let schema = mode.schema();
+    let schema = mode.local_schema();
     let (url, body) = if provider == "LM Studio" {
         (
             format!("{LM_STUDIO}/v1/chat/completions"),
@@ -345,11 +607,13 @@ pub(super) fn draft(data: &Value) -> Result<Value> {
             }),
         )
     } else {
-        (
-            format!("{OLLAMA}/api/chat"),
-            json!({"model":model,"messages":messages,"think":false,
-            "stream":false,"format":schema,"options":{"num_predict":1800,"temperature":0.8}}),
-        )
+        let mut body = json!({"model":model,"messages":messages,"think":false,
+            "stream":false,"format":schema,"options":{"num_predict":1800,"temperature":0.8}});
+        if entry["loaded"] == false {
+            body["keep_alive"] = json!(0);
+            body["options"]["num_ctx"] = json!(4096);
+        }
+        (format!("{OLLAMA}/api/chat"), body)
     };
     let result: Value = agent(180)
         .post(url)
@@ -359,33 +623,92 @@ pub(super) fn draft(data: &Value) -> Result<Value> {
         })?
         .body_mut()
         .read_json()?;
-    let message = if provider == "LM Studio" {
-        &result["choices"][0]["message"]
-    } else {
-        &result["message"]
-    };
-    parse(
-        mode,
-        message["content"].as_str().context("No song returned")?,
-    )
+    local_result(mode, &result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn memory_report_excludes_wired_and_active_pages() {
+        let report = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 10.\nPages active: 150.\nPages inactive: 20.\nPages speculative: 5.\nPages wired down: 8.";
+        assert_eq!(memory_report(report), Some(35 * 16384));
+        assert_eq!(memory_report("unavailable"), None);
+    }
+
+    #[test]
+    fn memory_limits_apply_to_cold_models_only_and_preserve_explicit_variants() {
+        let catalog = json!({"models":[{"type":"llm","key":"qwen4","size_bytes":59_897_108_326u64,"selected_variant":"qwen4@8bit"}]});
+        let mut entries = choices("LM Studio", &catalog);
+        let entry = &mut entries[0];
+        assert_eq!(entry["variant"], "qwen4@8bit");
+        budget(entry, Some(42 << 30));
+        assert_eq!(entry["available"], false);
+        assert!(entry["required_bytes"].as_u64().unwrap() > 77 << 30);
+        budget(entry, Some(85 << 30));
+        assert_eq!(entry["loadable"], true);
+        assert!(!eligible(
+            entry,
+            &json!({"model":"qwen4","load":true,"variant":"qwen4@q4"})
+        ));
+        assert!(!eligible(
+            entry,
+            &json!({"model":"qwen4","variant":"qwen4@8bit"})
+        ));
+        assert!(eligible(
+            entry,
+            &json!({"model":"qwen4","load":true,"variant":"qwen4@8bit"})
+        ));
+        entry["loaded"] = json!(true);
+        budget(entry, Some(1));
+        assert_eq!(entry["available"], true);
+        assert_ne!(entry["loadable"], true);
+    }
+
+    #[test]
+    fn local_settings_are_validated_and_do_not_leak_into_hosted_prompts() {
+        let mut input =
+            json!({"idea":"jazz","max_duration":"74","keyscale":"Eb major","timesignature":"3/4"});
+        let request = local_prompt(&input, Mode::Song).unwrap();
+        assert!(request.contains("74") && request.contains("Eb major") && request.contains("3/4"));
+        assert!(!prompt(&input, Mode::Song).unwrap().contains("Eb major"));
+        input["max_duration"] = json!("NaN");
+        assert!(local_prompt(&input, Mode::Song).is_err());
+        let song=parse(Mode::Song,r#"{"style":"Rap","lyrics":"Voice","bpm":98,"duration":50,"timesignature":"4/4","keyscale":"F# minor"}"#).unwrap();
+        assert_eq!(song["keyscale"], "F# minor");
+        assert_eq!(song["timesignature"], "4/4");
+        assert_eq!(song["bpm"], 98);
+        assert_eq!(song["duration"], 50);
+        let cue = parse(
+            Mode::Instrumental,
+            r#"{"style":"Ambient","bpm":999,"duration":-2,"timesignature":"7/0","keyscale":"Hi"}"#,
+        )
+        .unwrap();
+        assert_eq!(cue, json!({"style":"Ambient","lyrics":""}));
+        assert!(
+            local_result(
+                Mode::Instrumental,
+                &json!({"done_reason":"length","message":{"content":"{\"style\":\"test\"}"}})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn only_local_text_models_are_selectable() {
         let catalog = json!({"models":[{"type":"llm","key":"qwen","size_bytes":59000000000_u64},{"type":"embedding","key":"vector"},
             {"name":"local:4b","size":2_400_000_000_u64},{"name":"remote","remote_host":"example.org"},{"name":"foo:cloud"},{"name":"embed"}]});
         assert_eq!(
             choices("LM Studio", &catalog),
-            [json!({"id":"qwen","available":false,"loaded":false,"size_bytes":59000000000_u64})]
+            [
+                json!({"id":"qwen","key":"qwen","variant":null,"bits":null,"available":false,"loaded":false,"size_bytes":59000000000_u64})
+            ]
         );
         let loaded =
             json!({"models":[{"type":"llm","key":"qwen","loaded_instances":[{"id":"small"}]}]});
         assert_eq!(
             choices("LM Studio", &loaded),
-            [json!({"id":"small","available":true,"loaded":true,"size_bytes":null})]
+            [json!({"id":"small","key":"qwen","available":true,"loaded":true,"size_bytes":null})]
         );
         assert_eq!(
             choices("Ollama", &catalog),
@@ -412,14 +735,32 @@ mod tests {
     }
 
     #[test]
+    fn remove_printed_rhyme_schemes_without_losing_headings_or_ad_libs() {
+        let sample = "[Verse]\nSide one (A)\nSong done (A)\n\n[Hook]\nSing in the rain (B)\nLast train (B)\n(Oh yeah)";
+        let text = json!({"style":"rap","lyrics":sample}).to_string();
+        assert_eq!(
+            parse(Mode::Song, &text).unwrap()["lyrics"],
+            "[Verse]\nSide one\nSong done\n\n[Hook]\nSing in the rain\nLast train\n(Oh yeah)"
+        );
+        for keep in [
+            "[A]\nCount to three (hey)\nPlay an (A)",
+            "Word (A)\nEnd (B)",
+            "踊る (hey)\n走る (hey)",
+        ] {
+            let text = json!({"lyrics":keep}).to_string();
+            assert_eq!(parse(Mode::Rewrite, &text).unwrap()["lyrics"], keep);
+        }
+    }
+
+    #[test]
     fn hosted_requests_are_explicit_and_include_the_theme_and_rhyme() {
         let data = json!({"provider":"OpenAI","model":"gpt-4.1-mini","idea":"rap","theme":"home","rhyme":"abab"});
         assert!(draft(&data).unwrap_err().to_string().contains("Confirm"));
         let input = prompt(&data, Mode::Song).unwrap();
-        assert!(input.contains("home") && input.contains("ABAB"));
+        assert!(input.contains("home") && input.contains("lines 1 and 3"));
         for provider in ["OpenAI", "Claude"] {
             let body = hosted_body(provider, "test", &input, Mode::Song).unwrap();
-            assert!(body.to_string().contains("ABAB"));
+            assert!(body.to_string().contains("lines 1 and 3"));
             assert!(body.get("api_key").is_none());
         }
         let text = r#"{"style":"rap","lyrics":"[Verse]"}"#;
@@ -451,7 +792,7 @@ mod tests {
                 && input.contains("88 BPM")
                 && input.contains("night train")
         );
-        assert!(!input.contains("private verse") && !input.contains("AABB"));
+        assert!(!input.contains("private verse") && !input.contains("couplets"));
         assert_eq!(Mode::Instrumental.schema()["required"], json!(["style"]));
         let output = parse(
             Mode::Instrumental,
@@ -469,7 +810,7 @@ mod tests {
     fn rewrite_sends_only_the_selected_section_and_no_private_project_fields() {
         let data = json!({"idea":"quieter","section":"[Verse]\nA silver moon","lyrics":"untouched","style":"unrelated","rhyme":"abab"});
         let input = prompt(&data, Mode::Rewrite).unwrap();
-        assert!(input.contains("A silver moon") && input.contains("ABAB"));
+        assert!(input.contains("A silver moon") && input.contains("lines 1 and 3"));
         assert!(!input.contains("untouched") && !input.contains("unrelated"));
         assert_eq!(Mode::Rewrite.schema()["required"], json!(["lyrics"]));
         assert!(prompt(&json!({"idea":"quieter"}), Mode::Rewrite).is_err());

@@ -1,6 +1,7 @@
 //! The service core: admission, the queue and task control.
 //! Model parameter validation and Session's computation operations stay in Python.
 mod api;
+mod dictation;
 mod engine;
 mod guard;
 mod launch;

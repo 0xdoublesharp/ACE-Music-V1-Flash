@@ -15,6 +15,14 @@ DESKTOP = Path(__file__).resolve().parents[1] / "desktop"
 
 
 class DesktopBrandTest(unittest.TestCase):
+    def test_mac_dictation_permission_and_hardened_runtime(self):
+        root = DESKTOP / "src-tauri"
+        bundle = json.loads((root / "tauri.conf.json").read_text())["bundle"]
+        info = plistlib.loads((root / "Info.plist").read_bytes())
+        entitlements = plistlib.loads((root / bundle["macOS"]["entitlements"]).read_bytes())
+        self.assertTrue(info["NSMicrophoneUsageDescription"])
+        self.assertTrue(entitlements["com.apple.security.device.audio-input"])
+
     def test_ds_bundle_keeps_the_existing_cli(self):
         config = json.loads((DESKTOP / "src-tauri/tauri.conf.json").read_text())
         self.assertEqual(config["productName"], ds.PRODUCT)

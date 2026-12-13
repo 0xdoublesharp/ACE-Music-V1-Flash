@@ -26,6 +26,7 @@
     "targets": "all",
     "externalBin": ["binaries/acemusic"],
     "icon": ["icons/icon.png", "icons/icon.ico"],
+    "macOS": { "entitlements": "Entitlements.plist" },
     "windows": {
       "webviewInstallMode": { "type": "offlineInstaller" },
       "nsis": { "installMode": "currentUser" }

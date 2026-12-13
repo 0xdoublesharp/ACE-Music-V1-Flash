@@ -9,7 +9,8 @@ import {setupProjects} from "/projects.js";
 import {setupArrange} from "/arrange.js";
 import {setupProduction} from "/production.js";
 import {dsText} from "/ds-locale.js";
-import {analyzeLyrics,replaceSection} from "/songcraft.js";
+import {analyzeLyrics,replaceSection,writerRank} from "/songcraft.js";
+import {setupDictation} from "/dictation.js";
 
 const ds=key=>dsText(language,key);
 const $ = (id) => document.getElementById(id);
@@ -317,8 +318,10 @@ setInterval(()=>{
 },30000);
 
 async function api(path, data, signal) {
+  const binary=data instanceof ArrayBuffer;
   const response=await fetch(path,data===undefined?{signal}:{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),
+    method:"POST",headers:{"Content-Type":binary?"application/octet-stream":"application/json"},
+    body:binary?data:JSON.stringify(data),signal,
   });
   notePageVersion(response);
   if (!response.ok) {
@@ -706,7 +709,7 @@ document.querySelectorAll("[data-copy]").forEach((button)=>button.onclick=async(
 });
 setupPrompts();
 
-// Draft separately so a slow reply can never replace work in the composition form.
+// Fill only empty fields. Keep the full draft for review and explicit replacement.
 function setupSongwriter() {
   const panel=$("songwriter"), form=$("form").elements;
   const select=$("writer-model"), refresh=$("writer-refresh"), note=$("writer-note");
@@ -716,9 +719,11 @@ function setupSongwriter() {
   const draft=$("writer-draft"), rewrite=$("writer-rewrite"), apply=$("writer-apply");
   const hosted=()=>providerField.value!=="local";
   const instrumental=()=>mode.value==="instrumental";
-  let busy=false, revision=0, sections=[];
+  const undo=$("writer-undo"), resultPanel=$("writer-result");
+  const choices=new Map();
+  let busy=false, revision=0, sections=[], changes=[], preferred=stored("writer-model");
   function update() {
-    const ready=hosted() ? modelId.value.trim() && key.value.trim() : select.value;
+    const ready=hosted() ? modelId.value.trim() && key.value.trim() : choices.get(select.value)?.available;
     draft.disabled=busy || !ready || !idea.value.trim();
     rewrite.disabled=draft.disabled || instrumental() || !sections.length;
     section.disabled=busy || !sections.length;
@@ -732,6 +737,10 @@ function setupSongwriter() {
     $("writer-privacy").textContent=hosted()?[t("writer.privacy",{provider:providerField.value}),...timing].join(" · "):"";
     select.disabled=busy || select.options.length<2;
     refresh.disabled=busy;
+    undo.disabled=busy;
+    undo.hidden=!changes.length;
+    $("writer-auto").hidden=!preferred;
+    $("writer-auto").disabled=busy;
   }
   function review() {
     const previous=section.value;
@@ -759,7 +768,8 @@ function setupSongwriter() {
   }
   async function discover() {
     if(busy || hosted()) return;
-    const ticket=++revision, previous=select.value||stored("writer-model");
+    const ticket=++revision;
+    choices.clear();
     busy=true;
     select.replaceChildren(new Option(t("writer.model"),""));
     update();
@@ -769,26 +779,41 @@ function setupSongwriter() {
       const catalog=await (await api("/api/songwriter/models")).json();
       if(ticket!==revision) return;
       const hints=[];
-      let loaded="", hasSize=false;
+      let best="", rank=-1, hasSize=false;
+      const gib=bytes=>(bytes/2**30).toFixed(1)+" GiB";
       for(const [provider,models] of Object.entries(catalog)) {
         if(!models) hints.push(t("writer.offline",{provider}));
         for(const entry of models||[]) {
           const {id,available,size_bytes:size}=entry;
           const detail=[provider,id];
-          if(size>0) { detail.push((size/2**30).toFixed(1)+" GiB"); hasSize=true; }
-          if(!available) { hints.push(t("writer.load",{model:detail.slice(1).join(" · ")})); continue; }
-          if(entry.loaded!=null) detail.push(t(entry.loaded?"model.ready":"model.cold"));
-          const value=JSON.stringify([provider,id]);
-          if(entry.loaded && !loaded) loaded=value;
-          select.add(new Option(detail.join(" · "),value));
+          if(entry.variant) detail.push(entry.variant.split("@").at(-1));
+          if(size>0) { detail.push(gib(size)); hasSize=true; }
+          if(!available) {
+            if(!entry.required_bytes) { hints.push(t("writer.load",{model:detail.slice(1).join(" · ")})); continue; }
+            const reason=ds("memoryNeeded")+" "+gib(entry.required_bytes)+" · "+ds("freeMemory")+" "+gib(entry.free_bytes);
+            hints.push(id+" · "+reason);
+            detail.push(reason);
+          } else if(entry.loaded!=null) detail.push(t(entry.loaded?"model.ready":"model.cold"));
+          // LM Studio can change its default precision under the same key.
+          const value=JSON.stringify(entry.variant ? [provider,id,entry.variant] : [provider,id]);
+          const score=writerRank(provider,entry);
+          if(score>rank) { rank=score; best=value; }
+          choices.set(value,entry);
+          const option=new Option(detail.join(" · "),value);
+          option.disabled=!available;
+          select.add(option);
+          for(const variant of entry.alternatives||[]) {
+            const info=new Option(t("writer.load",{model:variant}),"");
+            info.disabled=true;
+            select.add(info);
+          }
         }
       }
-      // Never silently substitute a new model or preselect a cold one on first use.
-      if(previous && [...select.options].some(option=>option.value===previous)) select.value=previous;
-      else select.value=previous?"":loaded;
-      if(hasSize) hints.push(ds("localWarning"));
+      select.value=preferred ? (choices.has(preferred)?preferred:"") : best;
+      if(hasSize && !hints.some(h=>h.includes(ds("memoryNeeded")))) hints.push(ds("localWarning"));
       $("writer-availability").textContent=hints.join(" ");
-      message(select.options.length>1?"":t("writer.empty"));
+      message(preferred && !choices.has(preferred) ? ds("writerMissing") :
+        [...choices.values()].some(m=>m.available)?"":t("writer.empty"));
     } catch(e) { if(ticket===revision) message(e.message,true); }
     finally { if(ticket===revision) {busy=false; update();} }
   }
@@ -811,6 +836,9 @@ function setupSongwriter() {
   // two projects happen to contain identical writer fields.
   mode.onchange=()=>{
     ++revision;
+    panel.dispatchEvent(new Event("writerreset"));
+    changes=[];
+    resultPanel.open=false;
     busy=false;
     key.value="";
     message("");
@@ -839,12 +867,43 @@ function setupSongwriter() {
   rhyme.onchange=lyrics.oninput=review;
   for(const field of [form.duration,form.bpm]) field.addEventListener("input",update);
   refresh.onclick=discover;
-  select.onchange=()=>{ store("writer-model",select.value); update(); };
+  select.onchange=()=>{
+    preferred=select.value;
+    store("writer-model",preferred);
+    message("");
+    update();
+  };
+  $("writer-auto").onclick=()=>{ select.value=""; select.onchange(); return discover(); };
+  const settings=["duration","max_duration","bpm","keyscale","timesignature"];
   const snapshot=()=>JSON.stringify([mode,idea,theme,rhyme,style,lyrics,section,form.caption,form.lyrics,
-    form.duration,form.bpm].map(field=>field.value));
+    ...settings.map(k=>form[k])].map(field=>field.value));
+  function assign(field,value) {
+    field.value=value;
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  }
+  function fill(result) {
+    const values={caption:result.style, lyrics:instrumental()?"":result.lyrics, bpm:result.bpm,
+      duration:result.duration && Math.min(result.duration,Number(form.max_duration.value)||600),
+      keyscale:result.keyscale, timesignature:result.timesignature};
+    changes=[];
+    for(const [name,value] of Object.entries(values)) {
+      const field=form[name];
+      if(!value || field.value.trim()) continue;
+      changes.push({field,previous:field.value,inserted:String(value)});
+      assign(field,String(value));
+    }
+  }
+  undo.onclick=()=>{
+    for(const {field,previous,inserted} of changes) if(field.value===inserted) assign(field,previous);
+    changes=[];
+    resultPanel.open=true;
+    message("");
+    update();
+    projects.capture();
+  };
   async function write(part) {
     if(draft.disabled || (part && rewrite.disabled)) return;
-    for(const field of [form.duration,form.bpm]) if(!field.reportValidity()) return;
+    for(const field of [form.duration,form.bpm,form.max_duration]) if(!field.reportValidity()) return;
     const [provider,model]=hosted()?[providerField.value,modelId.value.trim()]:JSON.parse(select.value);
     const request={provider,model,idea:idea.value.trim(),theme:theme.value.trim(),mode:part?"rewrite":mode.value};
     if(!instrumental()) request.rhyme=rhyme.value;
@@ -855,6 +914,11 @@ function setupSongwriter() {
       request.send_to=provider;
       request.api_key=key.value.trim();
       key.value="";
+    } else {
+      const entry=choices.get(select.value);
+      if(entry.variant) request.variant=entry.variant;
+      if(entry.loadable) request.load=true;
+      if(!part) for(const name of settings) if(form[name].value) request[name]=form[name].value;
     }
     const ticket=++revision, project=projects.currentId(), before=snapshot();
     busy=true;
@@ -869,10 +933,18 @@ function setupSongwriter() {
         style.value=result.style;
         if(!instrumental()) lyrics.value=result.lyrics;
       }
-      $("writer-result").hidden=false;
+      resultPanel.hidden=false;
+      resultPanel.open=true;
+      let filled=false;
+      if(!part && !hosted()) {
+        const empty=!form.caption.value.trim() && !form.lyrics.value.trim();
+        fill(result);
+        filled=changes.length>0;
+        resultPanel.open=!empty;
+      }
       review();
       projects.capture();
-      message("");
+      message(filled ? ds("filled")+" · "+model : "");
     } catch(e) {
       if(ticket===revision && project===projects.currentId()) message(e.message,true);
     } finally { if(ticket===revision) {busy=false; update();} }
@@ -880,12 +952,15 @@ function setupSongwriter() {
   draft.onclick=()=>write();
   rewrite.onclick=()=>{ if(sections[section.value]) return write(sections[section.value]); };
   apply.onclick=()=>{
+    changes=[];
+    update();
     form.caption.value=style.value;
     form.lyrics.value=instrumental()?"":lyrics.value;
     for(const field of [form.caption,form.lyrics]) field.dispatchEvent(new Event("input",{bubbles:true}));
     panel.open=false;
     form.caption.focus();
   };
+  if(panel.open) panel.ontoggle();
 }
 setupSongwriter();
 // Keep this song's description and lyrics as a prompt, named after the song.
@@ -1626,6 +1701,7 @@ const projects=setupProjects({
     if(player.requested) player.toggle().catch(e=>error(e.message));
   },
 });
+setupDictation({$,api,ds,t,store,stored,project:()=>projects.currentId()});
 applyStatic();
 projects.updateLabels();
 showAudio(...audioView);

@@ -138,6 +138,18 @@
 
 /* Section rewrites and the destination picker need space for user-defined names. */
 #songwriter[open] { background:var(--surface); border-color:#373941; --dim:#b0b2bb }
+#songwriter .writer-row { display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+#writer-draft { flex:1 1 140px }
+#writer-idea { min-height:78px; margin:0 }
+#songwriter #writer-options summary,#songwriter #writer-result summary { font-size:13px; color:#c3d2ff }
+#writer-auto { justify-self:start; min-height:24px; font-size:13px; color:#c3d2ff; padding:0 }
+#voice-settings { display:grid; gap:10px; padding:12px; border-radius:12px; background:#1d2028 }
+#voice-settings .writer-row:has(#voice-note:empty):has(#voice-cancel[hidden]) { display:none }
+#voice-note { flex:1; font-variant-numeric:tabular-nums }
+#voice-note[data-error=true] { color:var(--alarm) }
+#voice-toggle { display:flex; gap:6px; align-items:center; min-height:32px; font-size:13px }
+#voice-toggle[aria-expanded=true] { color:#bacaff; background:#252e48 }
+#voice-record[aria-pressed=true] { background:#a22b38; color:white }
 #writer-result { margin-top:4px; padding-top:14px; border-top:1px solid var(--line) }
 #writer-analysis { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
 #writer-meter { font-variant-numeric:tabular-nums; white-space:pre-line; color:#bccaff }

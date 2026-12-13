@@ -16,7 +16,8 @@ test('all project, soundtrack and writing controls have text in each supported l
     'saved draft discard noTake empty loading sent copy refresh writerMode song instrumental rewrite analyze ' +
     'lines syllables rhythm rhyme review preview download cancel delete confirmDelete confirmCue confirmSend ' +
     'hosted writeStyle localWarning draftChanged retry unavailable choose unassigned linked chooseProject ' +
-    'timeline undo redo mix previous saveFailed mixer voice sfx master duck protect track offset pan mute ' +
+    'dictate speechModel record voiceLimit voiceMissing micAccess micDenied transcribing memoryNeeded freeMemory ' +
+    'writerMissing autoWriter reviewDraft filled timeline undo redo mix previous saveFailed mixer voice sfx master duck protect track offset pan mute ' +
     'previewMix fullMix bundle stem peak reduction overload silence musicOnly selectTake moreTakes').split(' ');
   for (const key of keys) assert.ok(Object.hasOwn(labels, key), key);
   for (const [key, row] of Object.entries(labels)) {

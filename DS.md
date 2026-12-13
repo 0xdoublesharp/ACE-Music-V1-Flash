@@ -10,7 +10,7 @@ Open the disk image and drag **ACE Music DS** into Applications. The local build
 
 1. Open **Projects → New project**. Choose a production type. Use notes for the recurring theme, mood and instruments.
 2. Choose **Add cue** for each musical entrance. Set its start and length in seconds. Describe what happens in that scene. **Compose for cue** copies the cue name, brief, project notes and target duration into the composer. Review these fields before drafting. Video, podcast and audiobook projects start with instrumental prompts.
-3. In **Songwriter**, choose an available model, draft and edit the result, then apply it to the composer. For lyrics, choose a rhyme scheme and theme. The English rhyme and cadence estimates flag lines to review. A section rewrite preserves the rest of the lyrics and checks the line count.
+3. In **Songwriter**, check the selected model, add a theme and choose a rhyme scheme. Draft the song, then review the filled fields. The English rhyme and cadence estimates flag lines to review. A section rewrite preserves the rest of the lyrics and checks the line count.
 4. Generate the audio. The progress indicators separate work on the song from audio ready to hear. The duration is a target. Check the length of the finished take.
 5. Return to **Projects**, choose the cue and select a finished take or use **Use current take**. A take stays in the library when its cue is removed. Import narration and sound effects through the library, then assign each to the appropriate track.
 
@@ -43,7 +43,23 @@ In **Score a script**, find a local Voicebox DS project and choose **Import chap
 
 ## Local and hosted songwriting
 
-DS checks LM Studio on port 1234 and Ollama on port 11434. Start the local server and load the desired model in LM Studio. Refresh the list in Songwriter. Ollama can load a selected installed model on request. DS shows the reported model size and avoids downloading another copy. A model’s disk size does not describe its full memory requirement.
+**Songwriter** opens with **This computer** selected. Type an idea or use **Dictate**. Start LM Studio on port 1234 or Ollama on 11434 and press **Refresh**. Automatic selection prefers Qwen 4 in LM Studio, using model size and precision to rank eligible writers. Choose a specific writer to remember it on this computer. **Use automatic selection** clears that choice.
+
+**Draft style and lyrics** fills blank description, lyrics, tempo, duration, key and meter fields. **Undo** removes only the suggestions that still match the draft. **Review draft and refine lyrics** opens a separate copy for section rewrites and explicit replacement. **Generate** starts the music engine after review.
+
+Listing models never starts inference or downloads weights. On macOS, DS estimates the memory needed to start a writer and checks again when you draft. For another quantization, load it in LM Studio and refresh. DS uses the running instance. Local drafts and dictation wait for an idle music engine.
+
+### Dictate locally
+
+Choose **Dictate**, select a local Whisper model and destination, then press **Record**. Allow microphone access and speak for up to 30 seconds. Press **Stop** to append the transcription. **Cancel** discards the input. DS keeps audio in memory. Only the editable text becomes part of the project. Sending that text to a hosted writer requires a separate action.
+
+DS looks in the Hugging Face cache for complete OpenAI Whisper snapshots from tiny through large-v3, including large-v3-turbo, with Safetensors weights. It reuses the configured SheetSage2 Python environment. To use a different environment with PyTorch, NumPy and Transformers, set `ACEMUSIC_DICTATION_PYTHON` to its absolute Python path before starting the service. Dictation uses the CPU and releases the model after each clip.
+
+### Automation
+
+With DS running on 127.0.0.1 port 23765, run `python3 src/tools/songwriter.py models` or `python3 src/tools/songwriter.py voices`. The `draft` command reads a JSON object with `provider`, `model` and `idea` from standard input. Copy the current `variant` when listed and set `load` to true to start an eligible LM Studio model. The `dictate` command accepts `model` and base64 `pcm` containing mono 16 kHz signed little-endian 16-bit samples. The `mcp` command exposes the same local operations over stdio.
+
+### Hosted writers
 
 Local is the default. OpenAI and Claude use their respective APIs and require an API key. A hosted draft sends the visible instructions, including any notes copied into the idea, and a rewrite includes the selected section. The key is cleared when submitted and excluded from saved drafts. The music engine stays local. For cover transcription, the optional SheetSage2 weights carry a noncommercial restriction.
 
