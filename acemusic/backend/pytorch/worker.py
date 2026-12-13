@@ -123,6 +123,57 @@ def index_on_cpu():
     _index_override = library  # the overrides last as long as this object
 
 
+def return_cache(dit, decoder, device):
+    """Integrated GPU: return the allocator's cached blocks after every DiT window and decode.
+
+    PyTorch keeps freed device memory for reuse. On an integrated GPU that memory is system
+    RAM the rest of the computer cannot use while PyTorch holds it, so the cache is emptied
+    once each step is done, and the step's memory use is logged. Every other attribute
+    passes through to the models unchanged.
+    """
+    import torch
+
+    accelerator = gpu_api(device.type)
+    gib = 2**30
+
+    def release(step):
+        log.info(
+            "{} done on {}: {:.2f} GiB in use, peak {:.2f} GiB, {:.2f} GiB held by the allocator, returned",
+            step,
+            device,
+            accelerator.memory_allocated(device) / gib,
+            accelerator.max_memory_allocated(device) / gib,
+            accelerator.memory_reserved(device) / gib,
+        )
+        accelerator.empty_cache()
+
+    class Dit:
+        def __getattr__(self, name):
+            return getattr(dit, name)
+
+        def generate(self, *args, **kwargs):
+            result = dit.generate(*args, **kwargs)
+            release("DiT window")
+            return result
+
+    class Decoder:
+        def __getattr__(self, name):
+            return getattr(decoder, name)
+
+        def iter_pcm(self, latent, *, start_sample=0):
+            # Not after each chunk: the next chunk needs the same memory again. Returning it
+            # in between cost 0.5 to 1.2 s per chunk and did not lower the song's peak in
+            # system RAM.
+            yield from decoder.iter_pcm(latent, start_sample=start_sample)
+            release("decode")
+
+        def decode(self, latent, *, start_sample=0):
+            pieces = list(self.iter_pcm(latent, start_sample=start_sample))
+            return torch.cat(pieces) if pieces else decoder.window.new_empty((0, 2))
+
+    return Dit(), Decoder()
+
+
 def serve(args):
     """Load both models once. Keep model diagnostics off the JSON reply stream."""
     output = sys.stdout
@@ -133,7 +184,7 @@ def serve(args):
     import torch
 
     from .audio_decoder import AceMusicFlashAudioDecoder
-    from .dit import AceMusicFlashDiT
+    from .dit import AceMusicFlashDiT, shared_memory
 
     device = select_device(args.device)
     gpu = is_gpu_type(device.type) or device.type == "xpu"
@@ -145,7 +196,16 @@ def serve(args):
     if device.type == "xpu" and os.environ.get("ACEMUSIC_XPU_INDEX_ON_CPU", "1") != "0":
         index_on_cpu()
         log.info("tensor[index] lookups run on the CPU to work around an Intel iGPU driver bug")
-    low_vram = gpu and os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
+    # On an integrated GPU, taking turns would keep a pinned host copy of both models in the
+    # same RAM the GPU allocates from: one copy of each stays on the device instead.
+    shared = shared_memory(device)
+    low_vram = gpu and os.environ.get("ACEMUSIC_LOW_VRAM") == "1" and not shared
+    if shared:
+        log.info(
+            "integrated GPU: its memory is system RAM, so the weights stay on {} with no host copy, "
+            "the text encoders wait in their file mapping, and freed memory is returned after each step",
+            device,
+        )
     if low_vram:
         log.info("low-VRAM mode: the DiT and decoder take turns on {}", device)
         # One decoder chunk needs about 1.2 GiB of activations in float16, but the caching
@@ -173,6 +233,15 @@ def serve(args):
             synchronize()
     if low_vram:
         dit, decoder = take_turns(dit, decoder, device)
+    elif shared:
+        accelerator = gpu_api(device.type)
+        log.info(
+            "models loaded: {:.2f} GiB on {} ({:.2f} GiB held by the allocator)",
+            accelerator.memory_allocated(device) / 2**30,
+            device,
+            accelerator.memory_reserved(device) / 2**30,
+        )
+        dit, decoder = return_cache(dit, decoder, device)
 
     handle = torch.inference_mode()(
         audio_handler(
