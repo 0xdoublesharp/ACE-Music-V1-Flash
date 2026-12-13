@@ -119,6 +119,11 @@ $("bar-cover").onload=()=>{
 // An imported or edited score makes a new song instead (a cover), with the description and
 // lyrics in the form.
 let scoreShown=false;
+// The model wrote this song's score: an uploaded song's score is SheetSage2's, though its
+// options carry the default abc=true, and a retake has no model state to start from.
+function modelScore() {
+  return Boolean(active?.options?.abc&&!active.options.upload);
+}
 function showScoreActions() {
   const own=active&&active.status==="complete"&&rawABC&&!score.edited;
   $("score-audio").disabled=!modelReady||!(own||(score.edited&&score.source));
@@ -216,7 +221,7 @@ function onScore(model, edited) {
   if (document.activeElement!==$("abc-source") || edited) $("abc-source").value=model.source;
   $("roll-hint").hidden=model.notes.length>0;
   $("play-score").disabled=!model.limit;
-  $("score-retake").disabled=!modelReady||edited||!model.bars;
+  $("score-retake").disabled=!modelReady||edited||!model.bars||!modelScore();
   showScoreActions();
   showScore(score.wanted?"playing":"paused",score.position,model.limit);
   drawSheet();
@@ -1055,7 +1060,7 @@ $("retake").onclick=()=>control("retake",{seconds:Number($("cut").value),seed:se
 $("score-audio").onclick=()=>{
   // A score that is not the song's own writing (edited, imported, or transcribed from audio)
   // makes a new song from the form: a cover.
-  if(score.edited||!active?.options?.abc) {
+  if(score.edited||!modelScore()) {
     // A cover: the model plans the song from the form and then follows this score.
     startSong({score:score.source,abc:true,music:true});
     return;
@@ -1158,7 +1163,7 @@ function showModelReadiness(info) {
   changeState(active?.status||"idle");
   if(info.busy) $("initialize-model").disabled=$("weight-bits").disabled=true;
   $("retake").disabled=!modelReady||!player.frontier;
-  $("score-retake").disabled=!modelReady||score.edited||!score.model?.bars;
+  $("score-retake").disabled=!modelReady||score.edited||!score.model?.bars||!modelScore();
   showScoreActions();
 }
 
