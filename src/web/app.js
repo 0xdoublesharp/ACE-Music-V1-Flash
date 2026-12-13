@@ -62,6 +62,9 @@ function trace(label, seconds) {
 }
 
 function error(message) { $("notice").textContent = message ? serverText(message) : ""; }
+// Browsers offer the AudioWorklet that streams the audio only to https or localhost pages;
+// elsewhere the player plays from a buffer, and the page says why.
+function secureAudioNotice() { if (!window.AudioWorkletNode) error(t("player.insecure")); }
 function metric(kind, seconds) {
   if (active) api(`/api/sessions/${active.id}/metrics`,{kind,seconds}).catch(()=>{});
 }
@@ -442,9 +445,10 @@ showView(stored("view-mode")||"list");
 
 // A click on a cover plays that song; on the playing song it pauses.
 async function playSong(id) {
+  secureAudioNotice();
   try {
     if(active?.id===id) { await player.toggle(); return; }
-    player.initialize().catch(()=>{});      // start the audio output inside the click
+    player.initialize().catch((e)=>console.error(e));      // start the audio output inside the click
     autoplay=true;
     openVersion(await (await api(`/api/sessions/${id}`)).json());
   } catch(e) { error(e.message); }
@@ -1014,7 +1018,7 @@ async function startSong(extra={}) {
     // A streamed song starts playing by itself when its first audio arrives; the audio
     // output has to be started here, inside the click.
     autoplay=values.streaming&&values.music;
-    if(autoplay) player.initialize().catch(()=>{});
+    if(autoplay) player.initialize().catch((e)=>console.error(e));
     const before=performance.now();
     const version=await (await api("/api/sessions",values)).json();
     openVersion(version,true);
@@ -1059,6 +1063,7 @@ async function withReplayMix(action) {
 
 $("play").onclick=(event)=>{
   if (event.isTrusted && !player.requested) mark("audio_play_requested");
+  secureAudioNotice();
   if (player.requested) player.toggle().catch((e)=>error(e.message));
   else {
     const ready = player.initialize();
@@ -1111,7 +1116,7 @@ $("score-audio").onclick=()=>{
   }
   // The audio starts by itself; its output has to be started inside this click.
   autoplay=true;
-  player.initialize().catch(()=>{});
+  player.initialize().catch((e)=>console.error(e));
   control("retake",{abc_prefix:rawABC,seed:active.options.seed,music:true});
 };
 $("score-retake").onclick=()=>{
@@ -1335,6 +1340,7 @@ $("language").onchange=()=>{ setLanguage($("language").value); renderText(); };
 applyStatic();
 showAudio(...audioView);
 drawTimeline();
+secureAudioNotice();
 
 try {
   const info=await connectToModel();
