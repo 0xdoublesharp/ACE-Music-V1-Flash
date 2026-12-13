@@ -22,6 +22,7 @@ import soundfile
 
 from .. import settings
 from ..host.encoding import child_environment
+from ..host.tools import tool_path
 from ..timeline import SAMPLE_RATE
 
 RUNNER = Path(__file__).with_name("sheetsage2_runner.py")
@@ -64,14 +65,15 @@ def decode_audio(data: bytes) -> np.ndarray:
     try:
         audio, rate = soundfile.read(io.BytesIO(data), dtype="float32", always_2d=True)
     except soundfile.LibsndfileError:
-        if not shutil.which("ffmpeg"):
+        ffmpeg = shutil.which("ffmpeg", path=tool_path())
+        if not ffmpeg:
             raise ValueError("This audio format needs FFmpeg; install it, or upload WAV, FLAC or MP3")
         # Files, not pipes: an M4A keeps its index at the end, which FFmpeg cannot seek to in a pipe.
         with TemporaryDirectory() as temp:
             source, decoded = Path(temp) / "upload", Path(temp) / "upload.wav"
             source.write_bytes(data)
             done = subprocess.run(
-                ["ffmpeg", "-v", "error", "-nostdin", "-i", str(source), "-vn", str(decoded)], capture_output=True
+                [ffmpeg, "-v", "error", "-nostdin", "-i", str(source), "-vn", str(decoded)], capture_output=True
             )
             if done.returncode != 0:
                 raise ValueError("The file could not be read as audio")

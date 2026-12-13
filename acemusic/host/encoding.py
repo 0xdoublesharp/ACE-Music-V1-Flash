@@ -11,6 +11,8 @@ covers every file the child opens, which no per-stream setting would reach.
 import os
 import sys
 
+from .tools import tool_path
+
 
 # UTF-8 mode for a Python child; ``PYTHONIOENCODING`` is for the third-party libraries that
 # read the variable instead of asking the stream.
@@ -24,10 +26,18 @@ DROPPED_ENVIRONMENT = ("SSLKEYLOGFILE",)
 
 
 def child_environment(environment=None):
-    """``environment`` (default: this process's) with UTF-8 mode added and TLS key logging removed."""
-    inherited = os.environ if environment is None else environment
-    child = {name: value for name, value in inherited.items() if name not in DROPPED_ENVIRONMENT}
-    return {**child, **UTF8_ENVIRONMENT}
+    """``environment`` (default: this process's) with UTF-8 mode added and TLS key logging removed.
+
+    On macOS its PATH also gains the Homebrew and MacPorts folders (see ``tools``), so a
+    child started from an app opened in Finder still finds FFmpeg.
+    """
+    base = os.environ if environment is None else environment
+    result = {name: value for name, value in base.items() if name not in DROPPED_ENVIRONMENT}
+    result.update(UTF8_ENVIRONMENT)
+    path = tool_path(base.get("PATH", ""))
+    if path:
+        result["PATH"] = path
+    return result
 
 
 def utf8_streams(*streams):

@@ -52,7 +52,11 @@ def enable_musa():
 
 
 def audio_seconds(path):
-    """Length of the song, read the way SheetSage2 reads audio: FFmpeg through torchaudio."""
+    """Length of the song, read the way SheetSage2 reads audio: FFmpeg through torchaudio.
+
+    ``ffprobe`` is found on the PATH this process was given, which on macOS includes the
+    Homebrew and MacPorts folders even when the app was opened from Finder.
+    """
     try:
         import torchaudio
 

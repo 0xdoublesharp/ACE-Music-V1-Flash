@@ -29,7 +29,7 @@ and in Claude Code, `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`, then
 | `acemusic/engine.py` | Local model executor; no business queue, HTTP or public state writes |
 | `acemusic/session.py`, `artwork.py` | A song's computation state (token cursors, latents, audio) and its drawn cover |
 | `acemusic/lm/`, `options.py` | The language model's stages (`stages.py`), prompt format (`contract.py`), loop (`flash_loop.py`) and request options |
-| `acemusic/host/` | Hardware facts, UTF-8 streams, logging and load reports |
+| `acemusic/host/` | Hardware facts, UTF-8 streams, the PATH for tools such as FFmpeg, logging and load reports |
 | `acemusic/pipeline.py`, `timeline.py` | Workers and streaming windows |
 | `acemusic/backend/{mlx,pytorch,cpp}` | The three backends; `backend/README.md` covers PyTorch, vLLM, Windows, low memory and C++ |
 | `acemusic/cover/library.py`, `sheetsage2_runner.py` | Uploads and SheetSage2 scores for covers |
