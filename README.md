@@ -1,3 +1,5 @@
+> **ACE Music DS** is the Double Sharp fork. See the [DS guide](DS.md) for Mac installation, songwriting, projects, soundtrack exports and Voicebox DS. The original ACE Music instructions follow below.
+
 <p align="center"><img src="docs/images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>
@@ -183,13 +185,3 @@ If Flash is useful in your work, please cite it:
 ```
 
 Flash builds on looped transformers, Qwen3.5, DSpark, YuE2, εar-VAE2, SheetSage2, ACE-Step 1.5 and others: see [Acknowledgements and third-party code](docs/ACKNOWLEDGEMENTS.md).
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=ace-music%2Face-music-v1-flash&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ace-music/ace-music-v1-flash&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ace-music/ace-music-v1-flash&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=ace-music/ace-music-v1-flash&type=date&legend=top-left" />
- </picture>
-</a>

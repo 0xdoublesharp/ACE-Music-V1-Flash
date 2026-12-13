@@ -1,0 +1,131 @@
+/* Project switcher */
+.brand b { color:#80a0ff; font-weight:800 }
+.ds-open {
+  display:flex; align-items:center; gap:10px; min-width:0; max-width:min(100%,320px);
+  background:var(--surface); border:1px solid var(--line); color:#b5b5bc
+}
+#ds-name { color:var(--text); overflow:hidden; text-overflow:ellipsis; font-size:14px }
+.ds-open [aria-hidden] { margin-inline-start:auto; line-height:1; padding-bottom:5px; font-size:18px }
+#ds-saved {
+  min-width:0; max-width:min(100%,12rem); padding:0 8px; color:#aaaeb9; font-size:12px;
+  background:transparent; overflow:hidden; text-overflow:ellipsis
+}
+#ds-saved:hover { background:var(--raised) }
+#ds-saved:empty { display:none }
+#ds-saved[data-error=true],#ds-state[data-error=true],#ds-feedback[data-error=true] { color:var(--alarm) }
+
+/* The project dialog keeps the actions visible while the cue sheet and editor scroll. */
+#ds-project,#ds-confirm {
+  --dim:#b0b2bb; --ds-gap:clamp(14px,2vw,22px);
+  max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); padding:0;
+  color:var(--text); background:var(--surface); border:1px solid #343539;
+  border-radius:var(--r-panel); box-shadow:0 24px 80px rgb(0 0 0 / .6); overflow-wrap:anywhere
+}
+#ds-project::backdrop,#ds-confirm::backdrop { background:rgb(0 0 0 / .72) }
+#ds-project { width:1040px; height:min(800px,94dvh); overflow:hidden }
+#ds-project[open] { display:grid; grid-template: auto minmax(0,1fr) auto / minmax(0,1fr) }
+#ds-project > header,#ds-project > footer,.ds-row,.ds-inline,.ds-track {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px
+}
+#ds-project > header,#ds-project > footer { padding:12px var(--ds-gap); gap:8px 14px }
+#ds-project > header { border-bottom:1px solid var(--line) }
+#ds-project > footer { justify-content:flex-end; border-top:1px solid var(--line) }
+#ds-state,#ds-feedback { flex:1 1 80px; min-width:0; color:var(--dim); font-size:13px; max-height:4.5em; overflow:auto }
+#ds-feedback:empty { display:none }
+#ds-project button,#ds-confirm button { white-space:normal; min-height:var(--h-tool); height:auto; padding-block:6px }
+#ds-project .primary,#ds-confirm .primary { font-size:14px; min-height:38px; padding-inline:18px }
+#ds-project :focus-visible,#ds-confirm :focus-visible,#songwriter :focus-visible,.ds-open:focus-visible,#ds-saved:focus-visible {
+  outline:2px solid #91adff; outline-offset:2px
+}
+.ds-layout { display:grid; grid-template-columns:clamp(230px,30%,306px) minmax(0,1fr); min-height:0 }
+.ds-layout > * {
+  min-width:0; padding:var(--ds-gap); overflow:auto; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:#45464e transparent
+}
+.ds-layout > aside { background:#0e0e0f; border-inline-end:1px solid var(--line) }
+.ds-layout > aside,.ds-layout > section,#ds-editor,#ds-list {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:14px
+}
+.ds-layout label { grid-template-columns:minmax(0,1fr); align-content:end; gap:5px }
+.ds-layout select,#songwriter select { text-overflow:ellipsis }
+.ds-row { justify-content:space-between }
+#ds-new { color:#b6caff }
+#ds-list { gap:6px }
+#ds-list button {
+  display:flex; flex-direction:column; align-items:stretch; gap:2px; padding:10px 12px; text-align:start;
+  background:transparent; border:1px solid transparent; border-radius:var(--r-field)
+}
+#ds-list button:hover { background:var(--raised) }
+#ds-list button strong { font-size:14px }
+#ds-list button span { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums }
+#ds-list button[aria-current=true] { background:#182244; border-color:#3757aa }
+#ds-list button[aria-current=true] span { color:#b6caff }
+
+/* The cue widths and offsets are fractions of the full soundtrack. */
+#ds-timeline {
+  position:relative; height:56px; border-radius:8px; background-color:#090909;
+  background-image:linear-gradient(to right,var(--line) 1px,transparent 1px); background-size:10% 100%
+}
+#ds-timeline:empty { display:none }
+#ds-timeline button {
+  position:absolute; inset-block:8px; padding:0; min-width:2px; overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; border:1px solid #8498cf; border-radius:5px; background:#354773
+}
+#ds-timeline button[aria-current=true] { background:var(--signal); border-color:#99b2ff; z-index:1 }
+#ds-timeline button:is(:hover,:focus-visible) { border-color:white; z-index:2 }
+#ds-empty { display:grid; justify-items:center; gap:16px; text-align:center; color:var(--dim); padding-block:12vh }
+.ds-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; font-variant-numeric:tabular-nums }
+#ds-remove { margin-inline-start:auto }
+#ds-remove:hover { color:var(--alarm) }
+.ds-track { padding:12px 14px; background:#0b0b0c; border:1px solid var(--line); border-radius:var(--r-card) }
+#ds-take { flex:1 1 140px; color:#c7c9d0; font-size:13px }
+#ds-audio { width:100%; min-width:0; flex-basis:100% }
+#ds-confirm { width:400px; padding:var(--ds-gap) }
+#ds-confirm .ds-inline { justify-content:flex-end }
+
+/* Section rewrites and the destination picker need space for user-defined names. */
+#songwriter[open] { background:var(--surface); border-color:#373941; --dim:#b0b2bb }
+#writer-result { margin-top:4px; padding-top:14px; border-top:1px solid var(--line) }
+#writer-analysis { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
+#writer-meter { font-variant-numeric:tabular-nums; white-space:pre-line; color:#bccaff }
+#writer-warning { color:#ffc47d }
+#writer-analysis .writer-models,#ds-destination { display:flex; flex-wrap:wrap; align-items:center }
+#writer-section,#ds-target { flex:1 1 160px }
+#writer-rewrite,#ds-send { flex:1 1 auto; color:#c3d2ff }
+
+@media (max-width:1200px) {
+  .top { gap:8px; position:relative }
+  .top-right { flex-wrap:wrap; max-width:100%; gap:8px }
+  .top .model { position:static }
+  .top .model-menu { inset-inline:auto 14px; width:min(300px,100% - 28px) }
+  .ds-open { max-width:min(100%,236px) }
+  .brand strong { font-size:19px }
+}
+@media (max-width:880px) {
+  .ds-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #ds-project > header,#ds-project > footer { padding-block:8px }
+  #ds-notes { height:82px }
+}
+@media (max-width:680px) {
+  #ds-project { height:calc(100dvh - 24px); border-radius:var(--r-card) }
+  .ds-layout { grid-template-columns:minmax(0,1fr); overflow:auto; overscroll-behavior:contain; align-content:start }
+  .ds-layout > * { overflow:visible }
+  .ds-layout > aside { border-inline-end:0; border-bottom:1px solid var(--line) }
+  #ds-list:not(:empty) { max-height:180px; overflow:auto; padding:4px; margin:-4px }
+  #ds-empty { padding-block:20px }
+  #ds-feedback:not(:empty) { flex-basis:100% }
+  #ds-export { width:100% }
+  .top-right { justify-content:flex-end }
+}
+@media (max-width:420px) {
+  .top-right { margin:0; width:100%; justify-content:space-between }
+  .top-right > * { max-width:100%; overflow:hidden; text-overflow:ellipsis }
+  #songwriter .fields,#writer-local { grid-template-columns:minmax(0,1fr) }
+  #ds-project > header { column-gap:8px }
+  .ds-inline > button { flex:auto }
+}
+/* Very short landscape windows scroll the whole dialog, including recovery actions. */
+@media (max-height:420px) {
+  #ds-project[open] { display:block; overflow:auto; overscroll-behavior:contain }
+  .ds-layout > * { overflow:visible }
+}

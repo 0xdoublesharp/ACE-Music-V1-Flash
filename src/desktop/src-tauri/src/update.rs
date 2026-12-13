@@ -64,7 +64,7 @@ fn find(app: &AppHandle) -> Result<Option<Update>, String> {
 fn message(app: &AppHandle, text: String, kind: MessageDialogKind) {
     app.dialog()
         .message(text)
-        .title("ACE Music")
+        .title(crate::PRODUCT_NAME)
         .kind(kind)
         .blocking_show();
 }
@@ -107,7 +107,7 @@ fn run(app: &AppHandle, trigger: Trigger) {
     let answer = app
         .dialog()
         .message(text)
-        .title("ACE Music")
+        .title(crate::PRODUCT_NAME)
         .buttons(MessageDialogButtons::YesNoCancelCustom(
             install.clone(),
             skip.clone(),
@@ -154,7 +154,7 @@ fn install_and_restart(app: &AppHandle, update: &Update) -> Result<(), String> {
         || {},
     ));
     if let Some(window) = &window {
-        let _ = window.set_title("ACE Music");
+        let _ = window.set_title(crate::PRODUCT_NAME);
     }
     let bytes = downloaded.map_err(|error| error.to_string())?;
     let launcher = Arc::clone(app.state::<Arc<Launcher>>().inner());

@@ -653,12 +653,17 @@ class Executor:
         from .audio_output import (
             committed_pcm,
             processed_range,
-            track_gain,
+            recording_gain,
             write_audio,
         )
         from .cover.library import SheetSage2, decode_audio, read_tags, environment_python
         from .artwork import cover_pixels, png
 
+        if op == "soundtrack":
+            from .soundtrack import render
+
+            render(self.root, data["cues"], self.root / data["file"])
+            return {"file": data["file"]}
         if op == "cover_check":
             folder = Path(data["folder"]).expanduser().resolve()
             result = {"folder": str(folder), "python": str(environment_python(folder))}
@@ -697,7 +702,7 @@ class Executor:
             return {"file": path.name}
         if op == "pcm":
             start, end = data["start"], data["end"]
-            samples = processed_range(audio, start, end, track_gain(audio)) if data["track"] else audio[start:end]
+            samples = processed_range(audio, start, end, recording_gain(recording, audio)) if data["track"] else audio[start:end]
             path = directory / data["file"]
             samples.astype("<f4").tofile(path)
             return {"file": path.name}
@@ -849,6 +854,7 @@ def main():
                 break
             if message["op"] in {
                 "cover_check",
+                "soundtrack",
                 "upload",
                 "export",
                 "pcm",

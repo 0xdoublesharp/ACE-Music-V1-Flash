@@ -1,10 +1,15 @@
 import {renderTimeline} from "/stage-timeline.js";
-import {AudioPlayer, clock, startsPlayback} from "/player.js";
+import {AudioPlayer, clock, previewDelay} from "/player.js";
 import {Score} from "/score.js";
 import {applyStatic, language, languageNames, languages, serverText, setLanguage, t} from "/i18n.js";
 import {savePrompt, setupPrompts} from "/prompts.js";
 import {setupProfile} from "/profile.js";
 
+import {setupProjects} from "/projects.js";
+import {dsText} from "/ds-locale.js";
+import {analyzeLyrics,replaceSection} from "/songcraft.js";
+
+const ds=key=>dsText(language,key);
 const $ = (id) => document.getElementById(id);
 const STATES = ["idle","queued","running","pausing","paused","stopped","complete","failed"];
 const statusText = (state) => STATES.includes(state) ? t("status."+state) : state;
@@ -143,16 +148,27 @@ function showGenerate() {
   const busy=["queued","running","pausing"].includes(currentState);
   $("generate").disabled=busy||!modelReady||Boolean(reference&&!reference.abc);
 }
-// Set when a cover was clicked: play as soon as the song's first audio is here.
+// Automatic previews wait for a full window of new audio. A manual play or
+// pause always takes precedence, including while the next window is pending.
 let autoplay=false, playbackTimer;
 function cancelAutoplay() {
   autoplay=false;
   clearTimeout(playbackTimer);
+  playbackTimer=undefined;
 }
 function startPreview(token) {
   if(token!==epoch || !autoplay) return;
   cancelAutoplay();
   if(!player.requested) player.toggle().catch(e=>error(e.message));
+}
+function queuePreview(token,version,event,last) {
+  if(event.retained || version.mix==="track") { startPreview(token); return; }
+  // The first short packet precedes the decoder event. Other packets can
+  // span several PCM requests, so wait until the last one succeeds.
+  if(!windowDecoded || !last) return;
+  const delay=previewDelay(player.frontier,event.elapsed-version.progress.musicStart);
+  if(!delay || playbackTimer!==undefined) startPreview(token);
+  else playbackTimer=setTimeout(()=>startPreview(token),delay);
 }
 function showAudio(state, position, frontier) {
   audioView=[state,position,frontier];
@@ -179,7 +195,6 @@ function showAudio(state, position, frontier) {
   $("retake").disabled=!modelReady||!isReady;
   buffering("audio",state);
   if (state==="playing") mark("audio_first_render");
-  if (state==="playing" && active) hearing(active.id);
 }
 
 function showScore(state, position, frontier) {
@@ -299,8 +314,8 @@ setInterval(()=>{
   if (document.visibilityState==="visible") fetch("/api/settings").then(notePageVersion).catch(()=>{});
 },30000);
 
-async function api(path, data) {
-  const response=await fetch(path,data===undefined?{}:{
+async function api(path, data, signal) {
+  const response=await fetch(path,data===undefined?{signal}:{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),
   });
   notePageVersion(response);
@@ -317,62 +332,6 @@ const THUMB='<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
 function stored(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function store(key, value) { try { localStorage.setItem(key,value); } catch { /* storage may be unavailable */ } }
 
-// Two requests the page makes of its listener: star the repository, and try the hosted model.
-// Each is shown at most NUDGE_LIMIT times, at most once a day, and never again once its link
-// was pressed or "don't ask again" was chosen. A song counts as heard after NUDGE_HEARD seconds
-// of playing; the 1st, 5th and 20th song heard ask for a star. Liking a song asks too, and
-// disliking one points to the hosted model. The counts are kept in this browser.
-const NUDGE_LINKS={star:"https://github.com/ACE-Music/ACE-Music-V1-Flash",online:"https://acemusic.ai/"};
-const NUDGE_LIMIT=3, NUDGE_SONGS=[1,5,20], NUDGE_GAP=24*3600*1000, NUDGE_SECONDS=15, NUDGE_HEARD=30;
-let nudgeTimer=0, nudgeKind="";
-// Playing time of the song on the player, and the songs already counted on this page.
-const listening={id:"",seconds:0,at:0}, heardHere=new Set();
-function nudgeState() {
-  try { return {songs:0,star:{shown:0},online:{shown:0},...JSON.parse(stored("nudges")||"{}")}; }
-  catch { return {songs:0,star:{shown:0},online:{shown:0}}; }
-}
-function hideNudge() { clearTimeout(nudgeTimer); $("nudge").hidden=true; }
-function nudge(kind, reason) {
-  const state=nudgeState(), mine=state[kind];
-  if (mine.done || mine.shown>=NUDGE_LIMIT || Date.now()-(mine.last||0)<NUDGE_GAP || !$("nudge").hidden) return;
-  mine.shown+=1; mine.last=Date.now();
-  store("nudges",JSON.stringify(state));
-  nudgeKind=kind;
-  $("nudge-text").textContent=t(`nudge.${kind}.${reason}`);
-  $("nudge-go").textContent=t(`nudge.${kind}.go`);
-  $("nudge-go").href=NUDGE_LINKS[kind];
-  $("nudge").hidden=false;
-  clearTimeout(nudgeTimer);
-  nudgeTimer=setTimeout(hideNudge,NUDGE_SECONDS*1000);
-}
-function settleNudge() {
-  const state=nudgeState();
-  state[nudgeKind].done=true;
-  store("nudges",JSON.stringify(state));
-  hideNudge();
-}
-// Called while a song plays: adds the time since the last call, and counts the song once.
-function hearing(id) {
-  const now=performance.now();
-  if (listening.id!==id) { listening.id=id; listening.seconds=0; listening.at=now; }
-  // A long gap is a pause or a hidden page, not listening.
-  listening.seconds+=Math.min(1,(now-listening.at)/1000);
-  listening.at=now;
-  if (listening.seconds>=NUDGE_HEARD && !heardHere.has(id)) { heardHere.add(id); songHeard(); }
-}
-function songHeard() {
-  const state=nudgeState();
-  state.songs+=1;
-  store("nudges",JSON.stringify(state));
-  if (state.songs>=NUDGE_SONGS[Math.min(state.star.shown,NUDGE_SONGS.length-1)]) nudge("star","song");
-}
-$("nudge-go").onclick=settleNudge;        // the link opens in its own tab
-$("nudge-never").onclick=settleNudge;
-$("nudge-later").onclick=hideNudge;
-// Saving a song to a file is a good moment as well.
-$("download").addEventListener("click",()=>nudge("star","song"));
-// The header's own star link counts as the request answered.
-document.querySelector(".top .star").onclick=()=>{ nudgeKind="star"; settleNudge(); };
 let collections={workspaces:[],playlists:[]};
 let workspace=stored("workspace")||"default", playlist="", sort=stored("sort")||"newest";
 const workspaceName=(item)=>item.name||t("library.default_workspace");
@@ -414,34 +373,59 @@ async function loadLibrary() {
   collections=await (await api("/api/library")).json();
   showCollections();
 }
-async function changeLibrary(action, values) {
+async function changeLibrary(action, values, reload=true) {
   collections=await (await api("/api/library",{action,...values})).json();
+  if(reload) { showCollections(); projects.updateLabels(); loadHistory(); }
+}
+async function switchProject(next) {
+  if(!await projects.open(next)) return;
+  ++selection;
+  workspace=next;
+  store("workspace",workspace);
+  playlist="";
+  $("history-query").value="";
+  reference=null;
+  showReference();
+  if(active && SETTLED.includes(active.status) && active.song?.workspace!==next) {
+    cancelAutoplay();
+    displayVersion(null);
+  }
   showCollections();
   loadHistory();
+}
+async function createProject() {
+  const name=await projects.ask("projectName","create","");
+  if(!name) return;
+  await changeLibrary("create_workspace",{name},false);
+  await switchProject(collections.workspaces.at(-1).id);
 }
 document.querySelectorAll("[data-library]").forEach((button)=>button.onclick=async()=>{
   const action=button.dataset.library, [verb,noun]=action.split("_");
   $("library-menu").open=false;
-  const current=noun==="workspace"?collections.workspaces.find((item)=>item.id===workspace):collections.playlists.find((item)=>item.id===playlist);
+  const project=noun==="workspace";
+  const current=project?collections.workspaces.find(item=>item.id===workspace):collections.playlists.find(item=>item.id===playlist);
   try {
     if(verb==="create") {
-      const name=window.prompt(t("library.name"));
+      if(project) { await createProject(); return; }
+      const name=await projects.ask("library.name","create","");
       if(!name) return;
-      await changeLibrary(action,{name});
-      // Show the new one.
-      if(noun==="workspace") { workspace=collections.workspaces.at(-1).id; store("workspace",workspace); }
-      else playlist=collections.playlists.at(-1).id;
+      await changeLibrary(action,{name},false);
+      playlist=collections.playlists.at(-1).id;
       showCollections();
       loadHistory();
     } else if(current && verb==="rename") {
-      const name=window.prompt(t("library.name"),noun==="workspace"?workspaceName(current):current.name);
+      const name=await projects.ask(project?"projectName":"library.name","save",project?workspaceName(current):current.name);
       if(name) await changeLibrary(action,{id:current.id,name});
     } else if(current && verb==="delete") {
-      await changeLibrary(action,{id:current.id});
+      if(!project) await changeLibrary(action,{id:current.id});
+      else if(current.id!=="default" && await projects.ask("confirmDelete","delete",null,workspaceName(current))) {
+        await switchProject("default");
+        await changeLibrary(action,{id:current.id});
+      }
     }
   } catch(e) { error(e.message); }
 });
-$("workspace").onchange=()=>{ workspace=$("workspace").value; store("workspace",workspace); loadHistory(); };
+$("workspace").onchange=()=>switchProject($("workspace").value).catch(e=>{ $("workspace").value=workspace;error(e.message); });
 $("playlist-filter").onchange=()=>{ playlist=$("playlist-filter").value; loadHistory(); };
 $("sort").value=sort;
 $("sort").onchange=()=>{ sort=$("sort").value; store("sort",sort); loadHistory(); };
@@ -453,14 +437,25 @@ document.querySelectorAll("[data-mode]").forEach((button)=>button.onclick=()=>{ 
 showView(stored("view-mode")||"list");
 
 // A click on a cover plays that song; on the playing song it pauses.
-async function playSong(id) {
-  secureAudioNotice();
+let selection=0, pcmRequest;
+function fetchPCM(path,token) {
+  if(token!==epoch) throw new DOMException("Song changed","AbortError");
+  pcmRequest??=new AbortController();
+  return api(path,undefined,pcmRequest.signal);
+}
+const playSong=id=>selectSong(id,true);
+async function selectSong(id,play) {
+  const request=++selection;
+  cancelAutoplay();
+  if(play) secureAudioNotice();
   try {
-    if(active?.id===id) { await player.toggle(); return; }
-    player.initialize().catch((e)=>console.error(e));      // start the audio output inside the click
-    autoplay=true;
-    openVersion(await (await api(`/api/sessions/${id}`)).json());
-  } catch(e) { error(e.message); }
+    if(active?.id===id) { if(play) await player.toggle(); return; }
+    if(play) player.initialize().catch(e=>console.error(e));
+    const version=await (await api(`/api/sessions/${id}`)).json();
+    if(request!==selection) return;
+    autoplay=play;
+    openVersion(version);
+  } catch(e) { if(request===selection) error(e.message); }
 }
 // The song before or after the current one, in the order the library shows.
 function neighbour(step) {
@@ -498,9 +493,7 @@ async function updateSong(id, changes) {
   loadHistory();
 }
 // Pressing the rating a song already has clears it.
-const rate=(id,current,value)=>updateSong(id,{rating:current===value?0:value}).then(()=>{
-  if(current!==value) nudge(value>0?"star":"online",value>0?"like":"dislike");
-}).catch((e)=>error(e.message));
+const rate=(id,current,value)=>updateSong(id,{rating:current===value?0:value}).catch(e=>error(e.message));
 for(const [name,value] of [["like",1],["dislike",-1]]) {
   for(const place of ["song","bar"]) {
     $(`${place}-${name}`).innerHTML=THUMB;
@@ -513,7 +506,7 @@ $("previous").innerHTML=ICON.previous;
 $("next").innerHTML=ICON.next;
 $("previous").onclick=()=>{ const id=neighbour(-1); if(id) playSong(id); };
 $("next").onclick=()=>{ const id=neighbour(1); if(id) playSong(id); };
-$("song-cover-play").onclick=$("bar-cover-play").onclick=()=>player.toggle().catch((e)=>error(e.message));
+$("song-cover-play").onclick=$("bar-cover-play").onclick=()=>playSong(active.id);
 $("song-title").onchange=()=>updateSong(active.id,{title:$("song-title").value.trim()}).catch((e)=>error(e.message));
 $("song-title").onkeydown=(event)=>{ if(event.key==="Enter") $("song-title").blur(); };
 $("song-workspace").onchange=()=>updateSong(active.id,{workspace:$("song-workspace").value}).catch((e)=>error(e.message));
@@ -639,11 +632,7 @@ async function loadHistory(append=false) {
       facts.className="song-facts";
       facts.textContent=item.status==="complete"?clock(item.seconds):`${clock(item.seconds)}  ${statusText(item.status)}`;
       open.append(title,caption,facts);
-      open.onclick=async()=>{
-        autoplay=false;
-        try { openVersion(await (await api(`/api/sessions/${item.id}`)).json()); }
-        catch(e) { error(e.message); }
-      };
+      open.onclick=()=>selectSong(item.id,false);
       li.append(play,open);
       list.append(li);
       if(item.orphaned) {
@@ -717,53 +706,125 @@ setupPrompts();
 
 // Draft separately so a slow reply can never replace work in the composition form.
 function setupSongwriter() {
-  const select=$("writer-model"), idea=$("writer-idea"), draft=$("writer-draft");
-  const refresh=$("writer-refresh"), note=$("writer-note");
+  const panel=$("songwriter"), form=$("form").elements;
+  const select=$("writer-model"), refresh=$("writer-refresh"), note=$("writer-note");
   const providerField=$("writer-provider"), modelId=$("writer-id"), key=$("writer-key");
+  const mode=$("writer-mode"), theme=$("writer-theme"), idea=$("writer-idea"), rhyme=$("writer-rhyme");
+  const style=$("writer-style"), lyrics=$("writer-lyrics"), section=$("writer-section");
+  const draft=$("writer-draft"), rewrite=$("writer-rewrite"), apply=$("writer-apply");
   const hosted=()=>providerField.value!=="local";
-  let busy=false;
+  const instrumental=()=>mode.value==="instrumental";
+  let busy=false, revision=0, sections=[];
   function update() {
     const ready=hosted() ? modelId.value.trim() && key.value.trim() : select.value;
     draft.disabled=busy || !ready || !idea.value.trim();
+    rewrite.disabled=draft.disabled || instrumental() || !sections.length;
+    section.disabled=busy || !sections.length;
     providerField.disabled=modelId.disabled=key.disabled=busy;
-    $("writer-apply").disabled=busy;
+    apply.disabled=busy || !style.value.trim();
     $("writer-local").hidden=$("writer-availability").hidden=hosted();
     $("writer-hosted").hidden=!hosted();
-    $("writer-privacy").textContent=hosted()?t("writer.privacy",{provider:providerField.value}):"";
-    select.disabled=busy || !select.options.length;
+    $("writer-warning").hidden=!hosted() || instrumental() || !sections.length;
+    const timing=[form.duration.value && t("meta.duration")+" "+form.duration.value+" s",
+      form.bpm.value && t("meta.bpm")+" "+form.bpm.value].filter(Boolean);
+    $("writer-privacy").textContent=hosted()?[t("writer.privacy",{provider:providerField.value}),...timing].join(" · "):"";
+    select.disabled=busy || select.options.length<2;
     refresh.disabled=busy;
+  }
+  function review() {
+    const previous=section.value;
+    section.replaceChildren();
+    const report=analyzeLyrics(instrumental()?"":lyrics.value,rhyme.value);
+    sections=report.sections;
+    for(const [index,part] of sections.entries()) {
+      const number=String(index+1);
+      section.add(new Option(part.label===number?number:number+". "+part.label,String(index)));
+    }
+    if(previous!=="" && sections[previous]) section.value=previous;
+    const hints=[ds("lines")+" "+report.lineCount];
+    if(report.syllables!==null) {
+      hints.unshift(ds("analyze"));
+      hints.push(ds("syllables")+" "+report.syllables);
+      if(report.cadenceOutliers.length) hints.push(ds("rhythm")+" "+report.cadenceOutliers.join(", "));
+      if(report.rhymePairs) hints.push(ds("rhyme")+" "+(report.rhymeMisses.join(", ")||"✓"));
+    }
+    $("writer-meter").textContent=hints.join(" · ");
+    update();
   }
   function message(text,failed=false) {
     note.textContent=text;
     note.dataset.error=String(failed);
   }
   async function discover() {
-    if(busy) return;
+    if(busy || hosted()) return;
+    const ticket=++revision, previous=select.value||stored("writer-model");
     busy=true;
+    select.replaceChildren(new Option(t("writer.model"),""));
     update();
     message(t("writer.scanning"));
-    const previous=select.value||stored("writer-model");
-    select.replaceChildren();
+    $("writer-availability").textContent="";
     try {
       const catalog=await (await api("/api/songwriter/models")).json();
+      if(ticket!==revision) return;
       const hints=[];
+      let loaded="", hasSize=false;
       for(const [provider,models] of Object.entries(catalog)) {
         if(!models) hints.push(t("writer.offline",{provider}));
-        for(const {id,available} of models||[]) {
-          if(!available) { hints.push(t("writer.load",{model:id})); continue; }
-          select.add(new Option(provider+" · "+id,JSON.stringify([provider,id])));
+        for(const entry of models||[]) {
+          const {id,available,size_bytes:size}=entry;
+          const detail=[provider,id];
+          if(size>0) { detail.push((size/2**30).toFixed(1)+" GiB"); hasSize=true; }
+          if(!available) { hints.push(t("writer.load",{model:detail.slice(1).join(" · ")})); continue; }
+          if(entry.loaded!=null) detail.push(t(entry.loaded?"model.ready":"model.cold"));
+          const value=JSON.stringify([provider,id]);
+          if(entry.loaded && !loaded) loaded=value;
+          select.add(new Option(detail.join(" · "),value));
         }
       }
-      if([...select.options].some(option=>option.value===previous)) select.value=previous;
+      // Never silently substitute a new model or preselect a cold one on first use.
+      if(previous && [...select.options].some(option=>option.value===previous)) select.value=previous;
+      else select.value=previous?"":loaded;
+      if(hasSize) hints.push(ds("localWarning"));
       $("writer-availability").textContent=hints.join(" ");
-      message(select.value?"":t("writer.empty"));
-    } catch(e) { message(e.message,true); }
-    finally { busy=false; update(); }
+      message(select.options.length>1?"":t("writer.empty"));
+    } catch(e) { if(ticket===revision) message(e.message,true); }
+    finally { if(ticket===revision) {busy=false; update();} }
   }
-  $("songwriter").ontoggle=()=>{
-    if(!$("songwriter").open) { key.value=""; return; }
-    if(!idea.value) idea.value=$("form").elements.caption.value;
-    if(hosted()) update(); else discover();
+  function showMode() {
+    lyrics.closest("label").hidden=rhyme.closest("label").hidden=$("writer-analysis").hidden=instrumental();
+    if(instrumental()) {
+      delete draft.dataset.i18n;
+      draft.dataset.ds="writeStyle";
+      draft.textContent=ds("writeStyle");
+    } else {
+      delete draft.dataset.ds;
+      draft.dataset.i18n="writer.draft";
+      draft.textContent=t("writer.draft");
+    }
+    apply.dataset.i18n=instrumental()?"prompts.use":"writer.apply";
+    apply.textContent=t(apply.dataset.i18n);
+    review();
+  }
+  // Project restore also invokes this handler. Retire pending requests even if
+  // two projects happen to contain identical writer fields.
+  mode.onchange=()=>{
+    ++revision;
+    busy=false;
+    key.value="";
+    message("");
+    showMode();
+    if(panel.open && !hosted()) discover();
+  };
+  panel.ontoggle=()=>{
+    if(!panel.open) { key.value=""; update(); return; }
+    if(!idea.value) idea.value=form.caption.value.slice(0,2000);
+    if(!instrumental() && $("writer-result").hidden && form.lyrics.value.trim()) {
+      lyrics.value=form.lyrics.value;
+      style.value=form.caption.value;
+      $("writer-result").hidden=false;
+    }
+    showMode();
+    if(!hosted()) discover();
   };
   providerField.value="local";
   providerField.onchange=()=>{
@@ -772,38 +833,56 @@ function setupSongwriter() {
     modelId.value=providerField.value==="Claude"?"claude-haiku-4-5":"gpt-4.1-mini";
     if(hosted()) update(); else discover();
   };
-  key.oninput=modelId.oninput=update;
+  key.oninput=modelId.oninput=idea.oninput=style.oninput=update;
+  rhyme.onchange=lyrics.oninput=review;
+  for(const field of [form.duration,form.bpm]) field.addEventListener("input",update);
   refresh.onclick=discover;
-  idea.oninput=update;
   select.onchange=()=>{ store("writer-model",select.value); update(); };
-  draft.onclick=async()=>{
-    if(draft.disabled) return;
+  const snapshot=()=>JSON.stringify([mode,idea,theme,rhyme,style,lyrics,section,form.caption,form.lyrics,
+    form.duration,form.bpm].map(field=>field.value));
+  async function write(part) {
+    if(draft.disabled || (part && rewrite.disabled)) return;
+    for(const field of [form.duration,form.bpm]) if(!field.reportValidity()) return;
     const [provider,model]=hosted()?[providerField.value,modelId.value.trim()]:JSON.parse(select.value);
-    const request={provider,model,idea:idea.value.trim(),theme:$("writer-theme").value.trim(),rhyme:$("writer-rhyme").value};
+    const request={provider,model,idea:idea.value.trim(),theme:theme.value.trim(),mode:part?"rewrite":mode.value};
+    if(!instrumental()) request.rhyme=rhyme.value;
+    if(part) request.section=part.text;
+    if(form.duration.value) request.duration=form.duration.value;
+    if(form.bpm.value) request.bpm=form.bpm.value;
     if(hosted()) {
       request.send_to=provider;
       request.api_key=key.value.trim();
       key.value="";
     }
+    const ticket=++revision, project=projects.currentId(), before=snapshot();
     busy=true;
     update();
     message(t("writer.writing",{model}));
     try {
       const result=await (await api("/api/songwriter/draft",request)).json();
-      $("writer-style").value=result.style;
-      $("writer-lyrics").value=result.lyrics;
+      if(ticket!==revision || project!==projects.currentId()) return;
+      if(snapshot()!==before) { message(ds("draftChanged"),true); return; }
+      if(part) lyrics.value=replaceSection(lyrics.value,part,result.lyrics);
+      else {
+        style.value=result.style;
+        if(!instrumental()) lyrics.value=result.lyrics;
+      }
       $("writer-result").hidden=false;
+      review();
+      projects.capture();
       message("");
-    } catch(e) { message(e.message,true); }
-    finally { busy=false; update(); }
-  };
-  $("writer-apply").onclick=()=>{
-    const fields=$("form").elements;
-    fields.caption.value=$("writer-style").value;
-    fields.lyrics.value=$("writer-lyrics").value;
-    for(const field of [fields.caption,fields.lyrics]) field.dispatchEvent(new Event("input",{bubbles:true}));
-    $("songwriter").open=false;
-    fields.caption.focus();
+    } catch(e) {
+      if(ticket===revision && project===projects.currentId()) message(e.message,true);
+    } finally { if(ticket===revision) {busy=false; update();} }
+  }
+  draft.onclick=()=>write();
+  rewrite.onclick=()=>{ if(sections[section.value]) return write(sections[section.value]); };
+  apply.onclick=()=>{
+    form.caption.value=style.value;
+    form.lyrics.value=instrumental()?"":lyrics.value;
+    for(const field of [form.caption,form.lyrics]) field.dispatchEvent(new Event("input",{bubbles:true}));
+    panel.open=false;
+    form.caption.focus();
   };
 }
 setupSongwriter();
@@ -823,6 +902,7 @@ $("reuse-inputs").onclick=()=>{
   if(active.options.sampling) fillSampling(active.options.sampling);
   $("form").elements.output.value=!active.options.abc?"audio":active.options.music?"both":"score";
   showOutput();
+  projects.capture();
   flash($("reuse-inputs"),"history.reused");
 };
 
@@ -846,28 +926,42 @@ function changeState(state) {
   $("stop").disabled=state==="pausing"||(!busy&&state!=="paused");
 }
 
-// Music tokens represent 25 frames per second. Keep this separate from the
-// playable frontier, which moves in much larger decoder windows.
+function generationMeter(bar,value,target,finished=false) {
+  if(finished) {
+    bar.value=100;
+    return value>0 ? `${clock(value)} · 100%` : "100%";
+  }
+  if(!(target>0)) {
+    bar.removeAttribute("value");
+    return value>0 ? clock(value) : "";
+  }
+  const percent=Math.min(99,Math.floor(100*value/target));
+  bar.value=percent;
+  return `${clock(value)} / ${clock(target)} · ${percent}%`;
+}
+// A song can be fully composed with only one window of playable audio. Keep
+// each meter on its own scale across the handoff to the last render.
 function showGeneration() {
   const panel=$("generation-progress"), bar=$("generation-bar");
   panel.hidden=!active || currentState==="idle";
   if(panel.hidden) return;
-  const {stage,seconds,duration}=active.progress||{};
-  const running=currentState==="running", done=currentState==="complete";
-  const composing=running && stage==="music";
-  const label=running && stage ? t("progress."+stage) : statusText(currentState);
+  const {stage,seconds=0,duration}=active.progress||{};
+  const running=currentState==="running";
+  const music=running && (stage==="music" || stage==="render");
+  const label=music ? t("progress.music") : running && stage ? t("progress."+stage) : statusText(currentState);
   if($("generation-stage").textContent!==label) $("generation-stage").textContent=label;
   const ready=player.frontier;
-  const value=composing ? seconds : ready;
-  const target=done ? ready : duration;
-  const measurable=target>0 && (composing || ready>0 || stage==="render");
   bar.hidden=!running && currentState!=="queued";
-  const percent=measurable ? Math.min(done?100:99,Math.floor(100*value/target)) : null;
-  if(percent===null) bar.removeAttribute("value");
-  else bar.value=percent;
-  $("generation-value").textContent=measurable && !done
-    ? `${clock(value)} / ${clock(target)} · ${percent}%` : value>0 ? clock(value) : "";
-  $("generation-ready").textContent=composing && ready>0 ? t("now.playable",{seconds:ready.toFixed(1)}) : "";
+  const render=$("generation-render-bar");
+  $("generation-render").hidden=render.hidden=!music;
+  if(music) {
+    $("generation-value").textContent=generationMeter(bar,seconds,duration,stage==="render");
+    $("generation-ready").textContent=t("progress.render");
+    $("generation-render-value").textContent=generationMeter(render,ready,duration);
+  } else {
+    const target=ready>0 && currentState!=="complete" ? duration : undefined;
+    $("generation-value").textContent=generationMeter(bar,ready,target);
+  }
 }
 
 // Plan values as the cards show them: length as m:ss, metre as a fraction (6 is 6/8), key as "G maj", language code in capitals.
@@ -906,8 +1000,10 @@ for(const [id,key] of [["song-caption","caption"],["song-lyrics","lyrics"]]) {
     const value=$(id).innerText.trim();
     if(value===(active.options[key]||"").trim()) return;
     try {
-      await updateSong(active.id,{[key]:value});
-      active.options[key]=value;
+      const version=active;
+      await updateSong(version.id,{[key]:value});
+      version.options[key]=value;
+      if(active!==version) return;
       flash($(id).closest("section").querySelector(".copy"),"song.saved");
     } catch(e) { error(e.message); }
   });
@@ -923,11 +1019,19 @@ async function consume(event, version, token, replay=false) {
   if(event.event==="metadata" || event.event==="metadata_preview") {
     if(Number(event.metadata.duration)>0) progress.duration=Number(event.metadata.duration);
   }
-  if(event.event==="lm_progress" && ["plan","abc","music"].includes(event.stage)) {
-    progress.stage=event.stage;
-    if(event.stage==="music") progress.seconds=event.tokens/25;
+  if(event.event==="lm_progress" || event.event==="stage_end" && event.stage==="music") {
+    if(["plan","abc","music"].includes(event.stage)) progress.stage=event.stage;
+    if(event.stage==="music") {
+      // LM token counts restart at zero on resume and exclude a retained
+      // prefix. A token represents about 1/25 s, unlike the exact PCM clock.
+      if(event.tokens===0 && event.event==="lm_progress") {
+        progress.offset=progress.seconds||0;
+        progress.musicStart=event.elapsed;
+      }
+      if(Number.isFinite(event.tokens)) progress.seconds=(progress.offset||0)+event.tokens/25;
+      if(event.event==="stage_end") progress.stage="render";
+    }
   }
-  if(event.event==="stage_end" && event.stage==="music") progress.stage="render";
   if (event.event==="status") {
     if(!replay) {
       version.status=event.status;
@@ -995,6 +1099,7 @@ async function consume(event, version, token, replay=false) {
   if (event.event==="fork") {
     trace(event.seconds===undefined?t("trace.retake.bar",{seed:event.seed}):t("trace.retake.seconds",{seconds:event.seconds.toFixed(2),seed:event.seed}));
     if (event.seconds!==undefined) {
+      progress.seconds=progress.offset=event.seconds;
       player.seek(event.seconds);
       $("cut").value=event.seconds.toFixed(2);
       player.cut=event.seconds;
@@ -1005,17 +1110,13 @@ async function consume(event, version, token, replay=false) {
   if (event.event==="audio") {
     for(let start=Math.max(event.start,Math.round(player.frontier*48000));start<event.end;start+=480000) {
       const end=Math.min(start+480000,event.end);
-      const response=await api(`/api/sessions/${version.id}/pcm?start=${start}&end=${end}&mix=${version.mix}`);
+      const response=await fetchPCM(`/api/sessions/${version.id}/pcm?start=${start}&end=${end}&mix=${version.mix}`,token);
       const values=new Float32Array(await response.arrayBuffer());
       if (token!==epoch) return;
       player.append(start,end,values);
       showAudio(player.state,player.position,player.frontier);
-      if(autoplay&&startsPlayback(event,windowDecoded,end===event.end)) {
-        // Leave four seconds of headroom for slower windows on a live stream.
-        // Saved audio and manual Play never wait for this timer.
-        if(event.retained || version.mix==="track") startPreview(token);
-        else playbackTimer??=setTimeout(()=>startPreview(token),4000);
-      }
+      showGeneration();
+      if(autoplay) queuePreview(token,version,event,end===event.end);
     }
     if (!event.retained) mark("audio_playable");
   }
@@ -1072,6 +1173,9 @@ function openVersion(version, fresh=false) {
 // Opening a song and clearing a deleted song both retire the old player and event stream.
 function displayVersion(version, fresh=false) {
   ++epoch;
+  ++selection;
+  pcmRequest?.abort();
+  pcmRequest=undefined;
   active=version;
   $("history-list").querySelectorAll("button[data-session]").forEach((button)=>{
     button.setAttribute("aria-current",String(button.dataset.session===version?.id));
@@ -1159,16 +1263,22 @@ async function startSong(extra={}) {
     values.abc=values.output!=="audio";
     values.music=values.output!=="score";
     delete values.output;
+    const request=++selection;
     values.workspace=workspace;
+    projects.capture();
     values.streaming=form.elements.streaming.checked;
     Object.assign(values,extra);
     $("generate").disabled=true;
     // A streamed song starts playing by itself when its first audio arrives; the audio
     // output has to be started here, inside the click.
-    autoplay=values.streaming&&values.music;
-    if(autoplay) player.initialize().catch((e)=>console.error(e));
+    cancelAutoplay();
+    if(values.streaming&&values.music) player.initialize().catch((e)=>console.error(e));
     const before=performance.now();
     const version=await (await api("/api/sessions",values)).json();
+    if(request!==selection || values.workspace!==workspace) {
+      loadHistory(); showGenerate(); return;
+    }
+    autoplay=values.streaming&&values.music;
     openVersion(version,true);
     submitted=before;
     loadHistory();       // a batch queues further songs; they are listed in the history
@@ -1192,7 +1302,7 @@ async function withReplayMix(action) {
           const chunks = [];
           for (let start = 0; start < frames; start += 480000) {
             const end = Math.min(start + 480000, frames);
-            const response = await api(`/api/sessions/${version.id}/pcm?start=${start}&end=${end}&mix=track`);
+            const response = await fetchPCM(`/api/sessions/${version.id}/pcm?start=${start}&end=${end}&mix=track`,token);
             const samples = new Float32Array(await response.arrayBuffer());
             if (token !== epoch) return;
             chunks.push({kind:"chunk", start, end, samples});
@@ -1475,6 +1585,7 @@ function fitLanguageMenu() {
 fitLanguageMenu();
 function renderText() {
   applyStatic();
+  projects.updateLabels();
   fitLanguageMenu();
   // Text that depends on state is set by the code that owns the state.
   if(lastInfo) showModelReadiness(lastInfo); else changeState(currentState);
@@ -1487,7 +1598,33 @@ function renderText() {
   if(mode==="live") loadHistory();
 }
 $("language").onchange=()=>{ setLanguage($("language").value); renderText(); };
+const projects=setupProjects({
+  $,api,label:key=>key.startsWith("library.")?t(key):ds(key),
+  active:()=>active && {...active,readySeconds:player.frontier},
+  library:()=>collections,workspaceName,changeWorkspace:switchProject,createProject,
+  compose(cue,doc) {
+    const form=$("form").elements;
+    form.duration.value=(Math.ceil(cue.length*100)/100).toFixed(2);
+    form.output.value="audio";
+    showOutput();
+    $("writer-idea").value=[cue.name,cue.brief,doc.notes].filter(Boolean).join("\n").slice(0,2000);
+    $("writer-mode").value=doc.kind==="music"?"song":"instrumental";
+    $("writer-mode").onchange();
+    $("songwriter").open=true;
+    queueMicrotask(()=>$("writer-idea").focus());
+  },
+  refreshWriter() {
+    $("writer-provider").value="local";
+    $("writer-mode").onchange();
+    showOutput();
+  },
+  stopAudio() {
+    cancelAutoplay();
+    if(player.requested) player.toggle().catch(e=>error(e.message));
+  },
+});
 applyStatic();
+projects.updateLabels();
 showAudio(...audioView);
 drawTimeline();
 secureAudioNotice();
@@ -1501,13 +1638,23 @@ try {
     showModelReadiness(info);
     if(info.flash_precision) $("weight-bits").value=info.flash_precision==="BF16"?"16":info.flash_precision.split("-")[0];
     setMetadata({});
-    await loadLibrary();
-    loadHistory();
+    // The tunnel exposes generation and history without the local library.
+    // Neither an absent library nor an unreadable project should stop warmup.
     if(["warming","profiling"].includes(info.readiness)) void waitForModel();
+    try {
+      await loadLibrary();
+      try { await projects.open(workspace); }
+      catch(e) { error(e.message); }
+    } catch(e) {
+      document.querySelectorAll("[data-ds-live]").forEach(element=>{ element.hidden=true; });
+      collections={workspaces:[{id:"default",name:""}],playlists:[]};
+      showCollections();
+      if(e.status!==404) error(e.message);
+    }
+    loadHistory();
     const session=new URLSearchParams(window.location.search).get("session");
     if(session && /^[0-9a-f]{32}$/.test(session)) {
-      const version=await (await api(`/api/sessions/${session}`)).json();
-      openVersion(version);
+      await selectSong(session,false);
     }
   } else {
     // Retire the original local preview address without touching its sessions.
@@ -1667,10 +1814,15 @@ async function setReference(song) {
     const lyrics=$("form").elements.lyrics;
     if(!lyrics.value.trim()) {
       const details=await api(`/api/sessions/${song.id}`).then((response)=>response.json()).catch(()=>null);
-      if(details?.options?.lyrics) lyrics.value=details.options.lyrics;
+      if(reference?.id!==song.id) return;
+      if(details?.options?.lyrics && !lyrics.value.trim()) {
+        lyrics.value=details.options.lyrics;
+        projects.capture();
+      }
     }
     $("reference-note").textContent=t("reference.ready",{seconds:Math.round(result.seconds)});
   } catch(e) {
+    if(reference?.id!==song.id) return;
     // Clear the slot first: clearing it also clears its note, which has to show the error.
     reference=null;
     showReference();

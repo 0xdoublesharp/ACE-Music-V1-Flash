@@ -4,7 +4,9 @@ const $ = (id) => document.getElementById(id);
 Object.assign(STRINGS, launcherTranslations);
 let language = preferredLanguage(Object.keys(STRINGS), 'language');
 const t = (key, values = {}) =>
-  (STRINGS[language][key] ?? STRINGS.en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
+  (STRINGS[language][key] ?? STRINGS.en[key] ?? key)
+    .replaceAll('ACE Music', document.title)
+    .replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 // What the native side reports, in this page's language where it is a known message.
 const localize = (message) => nativeText(message, t);
 

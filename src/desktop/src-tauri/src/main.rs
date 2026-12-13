@@ -18,6 +18,8 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+const PRODUCT_NAME: &str = "ACE Music DS";
+
 #[tauri::command]
 fn begin_setup(
     window: tauri::WebviewWindow,
@@ -95,7 +97,7 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
     )?;
     let application = Submenu::with_items(
         app,
-        "ACE Music",
+        PRODUCT_NAME,
         true,
         &[&updates, &setup, &reconnect, &reveal, &stop, &quit],
     )?;
@@ -169,7 +171,7 @@ fn leave(app: &AppHandle) {
                 .text("stop_failed_running", &format!("{error:#}"));
             app.dialog()
                 .message(text)
-                .title("ACE Music")
+                .title(PRODUCT_NAME)
                 .blocking_show();
         }
         app.exit(0);
@@ -354,7 +356,7 @@ fn main() {
             // The tray icon: a click shows the window, its menu (from build_menus) shows it
             // or quits.
             let mut tray = TrayIconBuilder::with_id("main")
-                .tooltip("ACE Music")
+                .tooltip(PRODUCT_NAME)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -378,7 +380,7 @@ fn main() {
             let links = app.handle().clone();
             let updates = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("ACE Music")
+                .title(PRODUCT_NAME)
                 .inner_size(1280.0, 850.0)
                 .min_inner_size(800.0, 600.0)
                 // Tauri's native drop handler claims every drag over the window, so the
@@ -477,7 +479,7 @@ fn main() {
                             .text("stop_failed", &format!("{error:#}"));
                         app.dialog()
                             .message(text)
-                            .title("ACE Music")
+                            .title(PRODUCT_NAME)
                             .blocking_show();
                     }
                 });
@@ -485,5 +487,5 @@ fn main() {
             _ => {}
         })
         .run(tauri::generate_context!())
-        .expect("Could not start ACE Music desktop");
+        .expect("Could not start ACE Music DS");
 }

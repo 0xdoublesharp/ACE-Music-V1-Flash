@@ -30,6 +30,17 @@ pub(super) struct Reply {
     pub(super) remove: bool,
     pub(super) download: Option<String>,
 }
+// The client can disconnect while a blocking export is still being rendered.
+// Its reply might never reach response(), or be dropped while opening the file.
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if self.remove
+            && let Some(path) = &self.file
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 impl Reply {
     /// Preserve BaseHTTPRequestHandler.send_error for routes outside the JSON API.
     pub(super) fn http_error(status: u16) -> Self {
@@ -70,17 +81,17 @@ impl Reply {
             download: None,
         }
     }
-    pub(super) async fn response(self) -> Response {
+    pub(super) async fn response(mut self) -> Response {
         let mut length = self.body.len() as u64;
-        let body = if let Some(path) = self.file {
-            match tokio::fs::File::open(&path).await {
+        let body = if let Some(path) = &self.file {
+            match tokio::fs::File::open(path).await {
                 Ok(file) => {
                     if let Ok(metadata) = file.metadata().await {
                         length = metadata.len();
                     }
                     // Unix keeps an open export readable after unlink, including disconnected clients.
                     if self.remove {
-                        let _ = tokio::fs::remove_file(path).await;
+                        self.remove = tokio::fs::remove_file(path).await.is_err();
                     }
                     Body::from_stream(ReaderStream::new(file))
                 }
@@ -89,15 +100,16 @@ impl Reply {
                 }
             }
         } else {
-            Body::from(self.body)
+            Body::from(std::mem::take(&mut self.body))
         };
         let mut response = Response::builder()
             .status(self.status)
-            .header("Content-Type", self.media)
+            .header("Content-Type", &self.media)
             .header("Content-Length", length)
             .header("Cache-Control", "no-store")
+            .header("X-ACE-Music-DS", "1")
             .header("X-Page-Version", page_version());
-        if let Some(download) = self.download {
+        if let Some(download) = &self.download {
             response = response.header("Content-Disposition", download);
         }
         response.body(body).unwrap()
@@ -175,7 +187,9 @@ async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
     } else {
         None
     };
-    let limit = if path == "/api/library/upload" {
+    let limit = if path == "/api/ds/project" {
+        524_288
+    } else if path == "/api/library/upload" {
         300_000_000
     } else if path.ends_with("/cover") {
         // The cover route takes images of any size.
@@ -502,7 +516,47 @@ fn dispatch(
             return Ok(reply);
         }
         ("GET", "/api/songwriter/models") => super::songwriter::models(),
-        ("POST", "/api/songwriter/draft") => super::songwriter::draft(&data)?,
+        ("POST", "/api/songwriter/draft") => {
+            let _slot = if matches!(data["provider"].as_str(), Some("LM Studio" | "Ollama")) {
+                let _admission = app.admission.lock().unwrap();
+                app.require_ready()?;
+                if app.assigned.load(Ordering::Acquire)
+                    || app.store.lock().unwrap().iter().any(|job| job.enqueued)
+                {
+                    bail!("Wait for music generation to finish before drafting locally");
+                }
+                Some(super::songwriter::reserve_local()?)
+            } else {
+                None
+            };
+            super::songwriter::draft(&data)?
+        }
+        ("GET" | "POST", "/api/ds/project") => {
+            let workspace = query.get("workspace").context("Choose a project")?;
+            return super::projects::project(
+                &app.store.lock().unwrap(),
+                workspace,
+                (method == "POST").then_some(data),
+            );
+        }
+        ("GET", "/api/ds/voicebox") => super::voicebox::projects()?,
+        ("GET", "/api/ds/soundtrack.wav") => {
+            let workspace = query.get("workspace").context("Choose a project")?;
+            let revision = query
+                .get("revision")
+                .context("Save the project")?
+                .parse::<u64>()?;
+            return super::projects::render(
+                app,
+                workspace,
+                &json!({"revision":revision,"cue":query.get("cue")}),
+                false,
+            );
+        }
+        ("POST", "/api/ds/render" | "/api/ds/send") => {
+            let workspace = query.get("workspace").context("Choose a project")?;
+            return super::projects::render(app, workspace, &data, path == "/api/ds/send");
+        }
         ("GET", "/api/sessions") => app.history(&query)?,
         ("POST", "/api/sessions") => app.create(data)?,
         ("GET", "/api/library") => app.collections(None)?,

@@ -6,9 +6,10 @@ const vm = require('node:vm');
 
 function stream() {
   let player;
+  const messages=[];
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../../web/worklet.js'),'utf8'), {
     sampleRate:48000,
-    AudioWorkletProcessor:class { port = {postMessage(){}}; },
+    AudioWorkletProcessor:class { port = {postMessage(data){messages.push(data);}}; },
     registerProcessor(name, Player) { player = new Player(); },
   });
   const send = data => player.port.onmessage({data});
@@ -20,7 +21,7 @@ function stream() {
       player.process([], [[output]]);
       return output;
     },
-    player,
+    player, send, messages,
   };
 }
 
@@ -45,4 +46,25 @@ test('adjacent packets already buffered play through at unity gain', () => {
   audio.append(480);
   assert.ok(audio.render().every(v=>v===1));
   assert.equal(audio.render()[0],1);
+});
+
+test('only moving playback posts periodic updates, while seeks and transitions notify once', () => {
+  const audio=stream();
+  const block=[[new Float32Array(128),new Float32Array(128)]];
+  function render(count) {
+    for(let i=0;i<count;i++) audio.player.process([],block);
+    return audio.messages.splice(0).map(message=>[message.state,message.position]);
+  }
+  assert.deepEqual(render(375),[['buffering',0]]);
+  for(let i=0;i<5;i++) audio.append(i*480);
+  assert.deepEqual(render(13),[['playing',128],['playing',1664]]);
+  audio.send({kind:'play',value:false});
+  assert.deepEqual(render(375),[['paused',1664]]);
+  audio.send({kind:'seek',position:2016});
+  assert.deepEqual(render(375),[['paused',2016]]);
+  audio.send({kind:'end'});
+  audio.send({kind:'play',value:true});
+  assert.deepEqual(render(375),[['playing',2144],['ended',2400]]);
+  audio.send({kind:'reset'});
+  assert.deepEqual(render(375),[['paused',0]]);
 });

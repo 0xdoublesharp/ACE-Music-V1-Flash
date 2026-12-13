@@ -15,7 +15,7 @@ pub fn save(app: tauri::AppHandle, url: url::Url, suggested: String) {
             let text = labels["save_failed"].replace("{error}", &format!("{error:#}"));
             app.dialog()
                 .message(text)
-                .title("ACE Music")
+                .title(crate::PRODUCT_NAME)
                 .blocking_show();
         }
     });

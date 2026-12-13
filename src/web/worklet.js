@@ -10,6 +10,7 @@ class StreamPlayer extends AudioWorkletProcessor {
     this.cursor = 0;
     this.gain = 1;
     this.report = 0;
+    this.seeked = false;
     this.port.onmessage = ({data}) => {
       if (data.kind === "chunk") this.chunks.push(data);
       if (data.kind === "recording") {
@@ -17,11 +18,12 @@ class StreamPlayer extends AudioWorkletProcessor {
         this.cursor = 0;
       }
       if (data.kind === "play") this.play = data.value;
-      if (data.kind === "seek") { this.position = data.position; this.cursor = 0; this.gain = 1; }
+      if (data.kind === "seek") { this.position = data.position; this.cursor = 0; this.gain = 1; this.seeked = true; }
       if (data.kind === "end") this.finished = true;
       if (data.kind === "reset") {
         this.chunks = []; this.position = 0; this.cursor = 0; this.finished = false; this.play = false;
         this.gain = 1;
+        this.seeked = false; this.report = 0;
         this.state = "paused"; this.port.postMessage({state: "paused", position: 0});
       }
     };
@@ -58,9 +60,10 @@ class StreamPlayer extends AudioWorkletProcessor {
         state = "playing";
       }
     }
-    if (state !== this.state || ++this.report >= 12) {
+    // Each message redraws the waveform. Idle playback has no moving cursor.
+    if (state !== this.state || this.seeked || (state === "playing" && ++this.report >= 12)) {
       this.port.postMessage({state, position: this.position});
-      this.state = state; this.report = 0;
+      this.state = state; this.report = 0; this.seeked = false;
     }
     return true;
   }

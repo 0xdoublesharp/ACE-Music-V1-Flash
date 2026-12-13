@@ -39,6 +39,7 @@ function fill(row) {
   const form=$("form");
   form.elements.caption.value=row.caption;
   form.elements.lyrics.value=row.lyrics||"";
+  form.dispatchEvent(new Event("input"));
   previous=row.id;
   $("random").title=[row.name||row.id, row.style, languageName(row.language)].filter(Boolean).join(" · ");
 }

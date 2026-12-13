@@ -103,12 +103,21 @@ impl Launcher {
             .into();
         match agent.get(self.url.join("api/info")?.as_str()).call() {
             Ok(mut response) => {
+                let ds = response
+                    .headers()
+                    .get("X-ACE-Music-DS")
+                    .is_some_and(|v| v == "1");
                 let info: Value = response.body_mut().read_json()?;
                 if !matches!(
                     info["readiness"].as_str(),
                     Some("cold" | "warming" | "ready" | "failed" | "profiling")
                 ) {
                     bail!("The selected port is occupied by an unrecognized service");
+                }
+                if !ds {
+                    bail!(
+                        "An older ACE Music service is running. Finish any active songs, quit ACE Music, then reopen ACE Music DS."
+                    );
                 }
                 Ok(Some(info))
             }
@@ -362,6 +371,10 @@ mod tests {
     use std::io::{Read, Write};
 
     fn fixture(body: &'static str) -> Arc<Launcher> {
+        fixture_with_headers(body, "X-ACE-Music-DS: 1\r\n")
+    }
+
+    fn fixture_with_headers(body: &'static str, headers: &'static str) -> Arc<Launcher> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
@@ -375,7 +388,7 @@ mod tests {
             };
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -387,6 +400,19 @@ mod tests {
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
         })
+    }
+
+    #[test]
+    fn does_not_silently_open_the_old_web_ui() {
+        let launcher = fixture_with_headers(r#"{"readiness":"ready"}"#, "");
+        assert!(
+            launcher
+                .prepare()
+                .unwrap_err()
+                .to_string()
+                .contains("older ACE Music")
+        );
+        assert!(!launcher.owns_service());
     }
 
     #[test]

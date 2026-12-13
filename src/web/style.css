@@ -210,10 +210,10 @@ form { display:grid; gap:18px }
 #generation-progress { grid-column:1/-1; height:auto; font-size:13px; font-variant-numeric:tabular-nums; padding-top:4px }
 #generation-progress > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:0 8px }
 #generation-ready { color:#bcbcbc }
-#generation-bar { display:block; width:100%; height:6px; margin:6px 0; border:0; border-radius:6px; overflow:hidden; background:var(--line); accent-color:var(--signal) }
-#generation-bar::-webkit-progress-bar { background:var(--line) }
-#generation-bar::-webkit-progress-value { background:var(--signal) }
-#generation-bar:indeterminate { opacity:.65 }
+:is(#generation-bar,#generation-render-bar) { display:block; width:100%; height:6px; margin:6px 0; border:0; border-radius:6px; overflow:hidden; background:var(--line); accent-color:var(--signal) }
+:is(#generation-bar,#generation-render-bar)::-webkit-progress-bar { background:var(--line) }
+:is(#generation-bar,#generation-render-bar)::-webkit-progress-value { background:var(--signal) }
+:is(#generation-bar,#generation-render-bar):indeterminate { opacity:.65 }
 #notice { color:var(--alarm); font-size:12.5px; min-height:1em; overflow-wrap:anywhere }
 
 /* Song */

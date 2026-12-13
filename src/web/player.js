@@ -4,18 +4,14 @@ export const clock = (value) => {
   return [Math.floor(s / 60), s % 60].map((part) => String(part).padStart(2, "0")).join(":");
 };
 
-// Whether a song that should start by itself starts now, after one stretch of an audio
-// event has been appended.
-//
-// Stored audio starts at once. A song being generated first sends a short packet (about
-// 4.5 s) cut from its first window, and the rest of that window when the decoder has
-// finished it. Starting on the short packet lets the playback reach the end of the first
-// window before a slow machine has rendered the second one; starting when the first
-// window is complete gives the second window that much more time. `windowDecoded` says
-// that a decoder event has been seen for this song, `last` that the stretch just
-// appended ends the event.
-export const startsPlayback = (event, windowDecoded, last) =>
-  Boolean(event.retained) || (windowDecoded && last);
+// Extra autoplay headroom in milliseconds after decoding the first full window.
+// The first window includes startup work, so count half its overrun plus a 10%
+// cushion. Fast renders can start immediately. Never wait over half a window.
+export function previewDelay(ready, elapsed) {
+  const extra = Number.isFinite(elapsed) && elapsed > 0
+    ? ready / 10 + (elapsed - ready) / 2 : 4;
+  return Math.round(1000 * Math.max(0, Math.min(ready / 2, extra)));
+}
 
 // Browsers offer the AudioWorklet only to secure pages (https, localhost or 127.0.0.1).
 // A page opened over plain http on another address plays through this stand-in instead.

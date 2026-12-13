@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ACE Music",
+  "productName": "ACE Music DS",
   "version": "0.1.2",
-  "identifier": "ai.acemusic.desktop",
+  "identifier": "com.doublesharp.acemusic.ds",
   "build": {
     "frontendDist": "../launcher"
   },

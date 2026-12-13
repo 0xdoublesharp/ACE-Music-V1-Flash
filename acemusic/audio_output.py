@@ -1,5 +1,6 @@
 """48 kHz stereo listening output shared by the CLI and web player."""
 
+from collections import OrderedDict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import wave
@@ -70,6 +71,22 @@ def soft_clip(audio):
     above = mag > knee
     up[above] = np.sign(up[above]) * (threshold - room * np.exp(-(mag[above] - knee) / room))
     return resample_poly(up, 1, 4, axis=0, window=FIR).clip(-1, 1)
+
+
+# Only immutable, finished playback ranges use this cache. The executor serializes
+# access under media_lock. Retain scalars, never a mapping of the PCM file.
+_recording_gains = OrderedDict()
+
+
+def recording_gain(path, audio):
+    stat = path.stat()
+    key = (str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, len(audio))
+    if key not in _recording_gains:
+        _recording_gains[key] = track_gain(audio)
+        if len(_recording_gains) > 128:
+            _recording_gains.popitem(last=False)
+    _recording_gains.move_to_end(key)
+    return _recording_gains[key]
 
 
 def processed_range(audio, start, end, gain):

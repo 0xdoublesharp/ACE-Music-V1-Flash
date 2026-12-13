@@ -6,9 +6,11 @@ mod guard;
 mod launch;
 mod library;
 mod profile;
+mod projects;
 mod proxy;
 mod songwriter;
 mod store;
+mod voicebox;
 mod web_files;
 #[cfg(windows)]
 mod windows_job;
@@ -197,6 +199,9 @@ impl App {
     }
 
     fn require_ready(&self) -> Result<()> {
+        if songwriter::local_busy() {
+            bail!("Wait for the local songwriter to finish");
+        }
         if self.closing.load(Ordering::Acquire) {
             bail!("Service is shutting down");
         }

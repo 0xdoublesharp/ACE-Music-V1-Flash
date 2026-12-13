@@ -69,6 +69,10 @@ impl Job {
 
     /// Library.song uses either the supplied finished flag or the existing final cover file.
     pub fn public_with_cover(&self, finished: bool) -> Value {
+        json!({"id": self.id, "status": self.public_status(), "options": self.options, "song": self.public_song(finished)})
+    }
+
+    pub fn public_song(&self, finished: bool) -> Value {
         let mut song = json!({
             "title": self.song["title"],
             "rating": self.song.get("rating").unwrap_or(&json!(0)),
@@ -90,7 +94,7 @@ impl Job {
             map.remove("cover_upload");
             map.remove("cover_version");
         }
-        json!({"id": self.id, "status": self.public_status(), "options": self.options, "song": song})
+        song
     }
 }
 
@@ -255,6 +259,10 @@ impl Store {
         Ok(())
     }
 
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Job> {
+        self.order.iter().map(|id| &self.jobs[id].job)
+    }
+
     pub fn jobs(&self) -> Result<Vec<Job>> {
         self.order.iter().map(|id| self.get(id)).collect()
     }
@@ -359,6 +367,11 @@ impl Store {
     }
 
     pub fn events(&self, id: &str, since: u64) -> Result<Vec<Value>> {
+        // Live event polls are usually caught up. Only trust a sequence observed by
+        // this process, so the first read after a restart still scans the journal.
+        if self.jobs.contains_key(id) && self.sequences.get(id).is_some_and(|seq| *seq <= since) {
+            return Ok(Vec::new());
+        }
         self.get(id)?;
         let file = File::open(self.root.join(id).join("events.jsonl"))?;
         let mut events = Vec::new();

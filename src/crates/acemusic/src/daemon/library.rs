@@ -72,8 +72,12 @@ pub(crate) fn search_fold(text: &str) -> String {
             | '\u{2066}'..='\u{2069}'
             | '\u{FEFF}' => {}
             'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
-            '٠'..='٩' => out.push(char::from_u32('0' as u32 + (c as u32 - '٠' as u32)).unwrap_or(c)),
-            '۰'..='۹' => out.push(char::from_u32('0' as u32 + (c as u32 - '۰' as u32)).unwrap_or(c)),
+            '٠'..='٩' => {
+                out.push(char::from_u32('0' as u32 + (c as u32 - '٠' as u32)).unwrap_or(c))
+            }
+            '۰'..='۹' => {
+                out.push(char::from_u32('0' as u32 + (c as u32 - '۰' as u32)).unwrap_or(c))
+            }
             _ => out.push(c),
         }
     }
@@ -248,16 +252,19 @@ impl App {
             )
         };
         let mut rows = Vec::new();
-        for job in store.jobs()? {
+        for job in store.iter() {
+            if !get("workspace").is_empty()
+                && job.song.get("workspace").map_or("default", string) != get("workspace")
+            {
+                continue;
+            }
             if let Some(checkpoint) = &job.checkpoint
                 && !self.root.join(&job.id).join(checkpoint).is_file()
             {
                 continue;
             }
-            let public_song = job.public()["song"].clone();
-            if !get("workspace").is_empty() && public_song["workspace"] != get("workspace") {
-                continue;
-            }
+            let public_song =
+                job.public_song(matches!(job.status.as_str(), "complete" | "stopped"));
             if let Some(members) = &members
                 && !members
                     .as_array()
@@ -295,7 +302,7 @@ impl App {
                 120
             ));
             row["status"] = json!(job.public_status());
-            if orphaned(&job) {
+            if orphaned(job) {
                 row["orphaned"] = json!(true);
             }
             row["updated"] = json!(job.updated);
@@ -345,6 +352,7 @@ impl App {
         )?;
         if let Some(data) = changes {
             let action = string(&data["action"]);
+            let mut deleted_project = None;
             if let Some((verb, noun @ ("workspace" | "playlist"))) = action.split_once('_') {
                 let items = value[format!("{noun}s")]
                     .as_array_mut()
@@ -365,8 +373,16 @@ impl App {
                             .context("Unknown collection")?["name"] = data["name"].clone()
                     }
                     "delete" => {
+                        let count = items.len();
                         items.retain(|v| v["id"] != data["id"] || v["id"] == "default");
                         if noun == "workspace" && data["id"] != "default" {
+                            if items.len() < count
+                                && let Some(id) = data["id"].as_str()
+                                && super::projects::workspace_id(id)
+                            {
+                                deleted_project =
+                                    Some(self.root.join(format!("ds-project-{id}.json")));
+                            }
                             for mut job in store.jobs()? {
                                 if job.song["workspace"] == data["id"] {
                                     job.song["workspace"] = json!("default");
@@ -419,6 +435,12 @@ impl App {
                 bail!("Unknown library action");
             }
             store.put_document("library", &value)?;
+            if let Some(file) = deleted_project
+                && let Err(error) = fs::remove_file(file)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
         }
         Ok(value)
     }
@@ -595,7 +617,10 @@ mod tests {
     fn arabic_harakat_do_not_reduce_base_letter_title_budget() {
         let vowelled = "أَشْرَقَ النُّورُ فِي المَدِينَةِ القَدِيمَةِ عِنْدَ الفَجْرِ البَاكِرِ";
         let truncated = short(vowelled, 15);
-        let base_count = truncated.chars().filter(|c| !is_combining_or_format(*c)).count();
+        let base_count = truncated
+            .chars()
+            .filter(|c| !is_combining_or_format(*c))
+            .count();
         assert_eq!(base_count, 15);
         assert!(truncated.starts_with("أَشْرَقَ النُّورُ"));
     }

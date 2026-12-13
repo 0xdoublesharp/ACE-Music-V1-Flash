@@ -273,6 +273,30 @@ class NativeService(unittest.TestCase):
         statuses = [e["status"] for e in events if e["event"] == "status"]
         self.assertLess(statuses.index("pausing"), statuses.index("paused"))
 
+    def test_ds_project_survives_restart_and_deletion_keeps_the_take(self):
+        library = self.call("/api/library", dict(action="create_workspace", name="Short film"))
+        workspace = library["workspaces"][-1]["id"]
+        endpoint = "/api/ds/project?workspace=" + workspace
+        project = self.call(endpoint)
+        song = self.call("/api/sessions", dict(caption="Theme", workspace=workspace, duration=0.1))["id"]
+        self.wait(lambda: self.call(f"/api/sessions/{song}")["status"] == "complete")
+        project.update(kind="video", notes="Scene 3", draft={"lyrics": "River"}, selected="scene", cues=[
+            dict(id="scene", name="Evening", start=10, length=0.1, level=-10, fade=0, brief="", song=song),
+        ])
+        self.assertEqual(self.call(endpoint, project), {"revision": 1})
+        with self.assertRaises(urllib.error.HTTPError) as conflict:
+            self.call(endpoint, project)
+        with conflict.exception as response:
+            self.assertEqual(response.code, 409)
+        self.stop()
+        self.start()
+        self.assertEqual(self.call(endpoint), dict(project, revision=1))
+        sidecar = self.root / "audio/versions" / f"ds-project-{workspace}.json"
+        self.assertTrue(sidecar.exists())
+        self.call("/api/library", dict(action="delete_workspace", id=workspace))
+        self.assertFalse(sidecar.exists())
+        self.assertEqual(self.call(f"/api/sessions/{song}")["song"]["workspace"], "default")
+
     def test_delete_song_removes_files_and_memberships_across_restart(self):
         key, other = self.call("/api/sessions", dict(caption="Take", batch=2, duration=0.1))["batch"]
         self.wait(lambda: self.call(f"/api/sessions/{other}")["status"] == "complete")

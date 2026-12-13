@@ -8,7 +8,9 @@ use std::sync::Mutex;
 pub const SETTING: &str = "interface_language";
 
 fn catalog() -> HashMap<String, HashMap<String, String>> {
-    serde_json::from_str(include_str!("menu_text.json")).expect("valid native menu catalog")
+    // Keep the upstream translations intact and brand them before inserting user values.
+    let text = include_str!("menu_text.json").replace("ACE Music", crate::PRODUCT_NAME);
+    serde_json::from_str(&text).expect("valid native menu catalog")
 }
 
 /// Find the first supported preference. Portuguese uses the Brazilian translation.
@@ -77,6 +79,7 @@ mod tests {
         let catalog = catalog();
         let english = &catalog["en"];
         for (language, labels) in &catalog {
+            assert!(labels["show"].contains(crate::PRODUCT_NAME), "{language}");
             let mut missing: Vec<_> = english
                 .keys()
                 .filter(|key| !labels.contains_key(*key))
@@ -94,7 +97,7 @@ mod tests {
             "update_available",
             &[("version", "0.2.0"), ("current", "0.1.0")],
         );
-        assert!(text.starts_with("ACE Music 0.2.0 is available; this is 0.1.0."));
+        assert!(text.starts_with("ACE Music DS 0.2.0 is available; this is 0.1.0."));
     }
 
     #[test]
