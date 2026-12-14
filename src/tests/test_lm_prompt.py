@@ -66,8 +66,10 @@ class PromptTest(unittest.TestCase):
             lm.run(
                 {"options": options, "cancel": str(Path(path) / "cancel")}, lambda event, **v: events.append((event, v))
             )
-        user = contract.prepare_user_prompt("A song", "[Verse]\nla la") + "\n\n# Reference\nnone\nuse_abc: false"
+        user = contract.prepare_user_prompt("A song", "[Verse]\nla la", outro=True) + "\n\n# Reference\nnone\nuse_abc: false"
         self.assertEqual(lm.prompts[0], contract.build_chat_prompt(user))
+        self.assertIn("la la\n\n[Outro]", lm.prompts[-1])
+        self.assertEqual(options["lyrics"], "[Verse]\nla la")
         plan = next(v["metadata"] for e, v in events if e == "metadata")
         self.assertEqual(
             (plan["duration"], plan["bpm"], plan["keyscale"], str(plan["timesignature"])), (30, 120, "C major", "3")
@@ -108,6 +110,16 @@ class PromptTest(unittest.TestCase):
             )
         metadata = next(v for e, v in events if e == "metadata")
         self.assertEqual(metadata["condition"]["duration_seconds"], 30)
+
+    def test_outro_does_not_add_vocals_duplicate_sections_or_cut_words(self):
+        instrumental = contract.prepare_user_prompt("Jazz", "", outro=True)
+        self.assertIn("instrumental outro", instrumental)
+        self.assertTrue(instrumental.endswith("# Lyric\n[Instrumental]\n"))
+        for words in ("[OUTRO]\nHome", "[Outro: piano]\nHome", "x" * 4068):
+            self.assertEqual(
+                contract.prepare_user_prompt("Jazz", words, outro=True),
+                contract.prepare_user_prompt("Jazz", words),
+            )
 
     def test_system_message_as_trained(self):
         # Training strips trailing whitespace from the system message (Swift qwen3_5 template).

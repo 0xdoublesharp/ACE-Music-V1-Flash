@@ -14,6 +14,8 @@ Open the disk image and drag **ACE Music DS** into Applications. The local build
 4. Generate the audio. The progress indicators separate work on the song from audio ready to hear. The duration is a target. Check the length of the finished take.
 5. Return to **Projects**, choose the cue and select a finished take or use **Use current take**. A take stays in the library when its cue is removed. Import narration and sound effects through the library, then assign each to the appropriate track.
 
+The planner leaves room for a short instrumental outro. To write your own ending, put `[Outro]` on its own line before the last section. The final eighth of each new song fades to silence, up to six seconds within the requested duration. Existing takes and imported recordings stay unchanged.
+
 ## Edit the timeline
 
 Drag a waveform to move its cue. Drag either edge to trim it. The left edge moves **Source in** with the cut. A focused clip also moves one frame with each left or right arrow. The waveform shows the source recording before processing.

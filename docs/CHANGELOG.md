@@ -6,6 +6,10 @@ Notable changes to ACE Music V1 Flash. Versions follow [Semantic Versioning](htt
 
 <a id="unreleased"></a>
 
+## 0.1.4 — ACE Music DS
+
+- Songwriter and the music planner now leave room for an instrumental outro. Generated audio fades to silence in both streaming and whole-song mode. The fade stays within the song length and leaves imported recordings untouched.
+
 ## 0.1.3 — ACE Music DS
 
 - Score scenes and chapters, edit cues on a timeline, mix multiple tracks and export stems. Exchange cues and music with Voicebox DS.

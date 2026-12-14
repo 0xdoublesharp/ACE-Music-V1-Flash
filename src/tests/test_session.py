@@ -15,7 +15,7 @@ from acemusic.options import validate_options
 from acemusic.pipeline import Pipeline, forward_cancel
 from acemusic.process import Worker
 from acemusic.session import Session
-from acemusic.timeline import CONTEXT, SAMPLES_PER_FRAME
+from acemusic.timeline import CONTEXT, SAMPLE_RATE, SAMPLES_PER_FRAME
 
 
 class SessionTests(unittest.TestCase):
@@ -119,6 +119,48 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(branch.state["music_tokens"])
             self.assertNotIn("lm_complete", branch.state)
 
+    def test_outro_matches_whole_song_and_streaming_at_both_window_boundaries(self):
+        # One first packet, exact EOS after a full window, and a partial last window.
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            pipeline = Pipeline({}, root / "logs")
+            dit, decoder = Mock(), Mock()
+            pipeline.workers = {"dit": dit, "decoder": decoder}
+
+            def generate(request):
+                np.save(request["out"], np.zeros((len(request["music_tokens"]), 128), np.float32))
+                return {}
+
+            def decode(request):
+                start = request.get("pcm_start", 0)
+                length = len(np.load(request["latent"])) * SAMPLES_PER_FRAME - start
+                np.save(request["out"], np.tile(np.array([1, -0.5], np.float32), (length, 1)))
+                return {"seconds": 0, "pcm_start": start, "codec_tail": 0}
+
+            dit.call.side_effect = generate
+            decoder.call.side_effect = decode
+            for frames in (2, 160, 768, 1075, 1300):
+                results = []
+                for streaming in (False, True):
+                    session = Session(root, validate_options({
+                        "caption": "drums", "fixed_window": True, "streaming": streaming,
+                    }))
+                    session.state = {"condition": {"caption": "drums"}, "music_tokens": [1] * frames}
+                    pipeline.render_ready(session, closed=False)
+                    prefix = session.pcm.read_bytes()
+                    pipeline.render_ready(session, closed=True)
+                    self.assertTrue(session.pcm.read_bytes().startswith(prefix))
+                    results.append(np.fromfile(session.pcm, "<f4").reshape(-1, 2))
+                whole, live = results
+                np.testing.assert_array_equal(whole, live)
+                self.assertEqual(len(live), frames * SAMPLES_PER_FRAME)
+                fade = min(len(live) // 8, 6 * SAMPLE_RATE)
+                self.assertTrue(np.all(live[:-fade, 0] == 1))
+                self.assertTrue(np.all(np.diff(live[-fade:, 0]) <= 0))
+                self.assertTrue(0.2 < live[-fade // 2, 0] < 0.7)
+                self.assertFalse(live[-min(fade // 10, SAMPLE_RATE // 4):].any())
+                np.testing.assert_array_equal(live[:, 1], -0.5 * live[:, 0])
+
     def test_pause_after_first_spectral_piece_resumes_without_duplicate_pcm(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -174,7 +216,10 @@ class SessionTests(unittest.TestCase):
 
             session.cancelled.clear()
             backend.render_ready(session, closed=True)
-            self.assertEqual(session.pcm.read_bytes(), pcm.tobytes())
+            resumed = np.fromfile(session.pcm, "<f4").reshape(-1, 2)
+            np.testing.assert_array_equal(resumed[:piece], pcm[:piece])
+            self.assertEqual(len(resumed), len(pcm))
+            self.assertFalse(resumed[-1].any())
             self.assertEqual(session.timeline.committed, len(pcm))
             self.assertEqual(sum(e["event"] == "first_pcm" for e in session.events), 1)
 

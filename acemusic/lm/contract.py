@@ -61,15 +61,25 @@ def is_instrumental_lyric(value: Any) -> bool:
     return True
 
 
-def prepare_user_prompt(caption: str, lyrics: str) -> str:
+def prepare_user_prompt(caption: str, lyrics: str, *, outro: bool = False) -> str:
     caption = caption.lstrip("\ufeff").strip()
     if not caption:
         raise ValueError("LM caption cannot be empty")
     normalized_lyrics = lyrics.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     normalized_lyrics = "\n".join(line.strip() for line in normalized_lyrics.splitlines())
-    if is_instrumental_lyric(normalized_lyrics):
+    instrumental = is_instrumental_lyric(normalized_lyrics)
+    if instrumental:
         normalized_lyrics = "[Instrumental]"
-    return f"# Caption\n{caption}\n\n# Lyric\n{normalized_lyrics}\n"[:4096]
+    template = "# Caption\n{}\n\n# Lyric\n{}\n"
+    prompt = template.format(caption, normalized_lyrics)
+    if outro and not re.search(r"\[\s*(?:outro|end)\b", normalized_lyrics, re.I):
+        # Keep the user's stored words intact and never displace them at the prompt limit.
+        direction = " Short instrumental outro, main motif returning and fading to silence."
+        if len(prompt) + len(direction) <= 4096:
+            prompt = template.format(caption + direction, normalized_lyrics)
+        if not instrumental and len(prompt) + len("\n[Outro]\n") <= 4096:
+            prompt += "\n[Outro]\n"
+    return prompt[:4096]
 
 
 def build_chat_prompt(user_prompt: str, *, system_prompt: str = SYSTEM_PROMPT) -> str:

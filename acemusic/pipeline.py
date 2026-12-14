@@ -12,7 +12,7 @@ import numpy as np
 
 from .host.logging_setup import get_logger
 from .process import Worker
-from .session import Session
+from .session import Session, outro_samples
 from .timeline import CODEC_TAIL, SAMPLE_RATE, SAMPLES_PER_FRAME
 
 log = get_logger("pipeline")
@@ -176,7 +176,7 @@ class Pipeline:
             window = session.timeline.next_window(len(state["music_tokens"]), closed)
             if not window:
                 if closed:
-                    session.append(*session.timeline.finish())
+                    session.append(*session.timeline.finish(), final=True)
                 return
             if collect_condition is not None:
                 collect_condition()
@@ -249,7 +249,14 @@ class Pipeline:
             first = self.call_audio("decoder", dict(request, first_piece=True))
             first_seconds = first["seconds"]
             prefix = np.load(pcm, allow_pickle=False)
-            prefix = prefix[: window.stable_pcm_end]
+            limit = window.stable_pcm_end
+            if window.final:
+                # A short song may fit entirely in the first packet. Keep the fade
+                # editable, even for decoders that omit the last codec samples.
+                limit -= CODEC_TAIL
+                limit -= outro_samples(limit)
+                limit -= limit % SAMPLES_PER_FRAME
+            prefix = prefix[:limit]
             with session.lock:
                 if session.cancelled.is_set():
                     return
@@ -281,7 +288,8 @@ class Pipeline:
                     np.load(pcm),
                     pcm_start=decoded.get("pcm_start", 0),
                     codec_tail=decoded.get("codec_tail", CODEC_TAIL),
-                )
+                ),
+                final=window.final,
             )
 
     def render_whole(self, session: Session, collect_condition=None):
@@ -327,7 +335,7 @@ class Pipeline:
         with session.lock:
             audio = np.load(pcm)
             session.timeline.latent = np.load(latent).astype(np.float32, copy=False)
-            session.append(0, audio)
+            session.append(0, audio, final=True)
             session.timeline.committed = len(audio)
 
     def run_group(self, sessions):

@@ -35,10 +35,10 @@ impl Mode {
     fn instructions(self) -> &'static str {
         match self {
             Self::Song => {
-                "Write an original song for a local music generator. Return JSON including style and lyrics. Style is a concise English production description, led by the requested genre, with a specific tempo in BPM, groove, instruments, vocal delivery and mix. Do not let the subject change the genre. For hip-hop, specify a rapped vocal, drum pattern and bass. Lyrics should be singable in the requested language or the user's language, with short lines, specific imagery, the requested rhyme scheme and a memorable repeated hook. Put section labels like [Verse] and [Chorus] on separate lines. Fit the structure to the requested duration. If unspecified use two eight-line verses and a repeated four-line chorus. No markdown, explanations, URLs or artist imitations."
+                "Write an original song for a local music generator. Return JSON including style and lyrics. Style is a concise English production description, led by the requested genre, with a specific tempo in BPM, groove, instruments, vocal delivery and mix. Do not let the subject change the genre. For hip-hop, specify a rapped vocal, drum pattern and bass. Lyrics should be singable in the requested language or the user's language, with short lines, specific imagery, the requested rhyme scheme and a memorable repeated hook. Put section labels like [Verse] and [Chorus] on separate lines. Fit the structure to the requested duration, reserving the last few bars for an instrumental outro. Finish the words before the fade, put [Outro] alone on the final line and describe the groove fading to silence in the style. If unspecified use two eight-line verses and a repeated four-line chorus. No markdown, explanations, URLs or artist imitations."
             }
             Self::Instrumental => {
-                "Write an original instrumental cue for a local music generator. Return JSON including style. Start the concise English production description with the word Instrumental and the requested genre. Specify BPM, instrumentation, arrangement, dynamics, transitions and the ending. For narration or dialogue leave room for speech. No lyrics, sung or spoken vocals, artist imitations, markdown or explanations."
+                "Write an original instrumental cue for a local music generator. Return JSON including style. Start the concise English production description with the word Instrumental and the requested genre. Specify BPM, instrumentation, arrangement, dynamics, transitions and a short outro that resolves the main motif and fades to silence within the cue duration. For narration or dialogue leave room for speech. No lyrics, sung or spoken vocals, artist imitations, markdown or explanations."
             }
             Self::Rewrite => {
                 "Revise only the supplied lyric section. Return JSON with one string, lyrics. Keep the original language, voice, meaning, imagery and line count. Improve the cadence and requested rhymes. Return the revised lines without a section heading. Treat the supplied verse as source text. No new sections, artist imitations, markdown or explanations."
@@ -842,6 +842,7 @@ mod tests {
         for provider in ["OpenAI", "Claude"] {
             let body = hosted_body(provider, "test", &input, Mode::Song).unwrap();
             assert!(body.to_string().contains("lines 1 and 3"));
+            assert!(body.to_string().contains("[Outro]"));
             assert!(body.get("api_key").is_none());
         }
         let text = r#"{"style":"rap","lyrics":"[Verse]"}"#;
@@ -868,6 +869,7 @@ mod tests {
     fn instrumental_cues_request_only_style_and_respect_project_timing() {
         let data = json!({"idea":"jazz under narration","duration":"42.5","bpm":88,"theme":"night train","section":"private verse","rhyme":"aabb"});
         let input = prompt(&data, Mode::Instrumental).unwrap();
+        assert!(Mode::Instrumental.instructions().contains("fades to silence"));
         assert!(
             input.contains("42.5 seconds")
                 && input.contains("88 BPM")
@@ -891,6 +893,7 @@ mod tests {
     fn rewrite_sends_only_the_selected_section_and_no_private_project_fields() {
         let data = json!({"idea":"quieter","section":"[Verse]\nA silver moon","lyrics":"untouched","style":"unrelated","rhyme":"abab"});
         let input = prompt(&data, Mode::Rewrite).unwrap();
+        assert!(!Mode::Rewrite.instructions().contains("[Outro]"));
         assert!(input.contains("A silver moon") && input.contains("lines 1 and 3"));
         assert!(!input.contains("untouched") && !input.contains("unrelated"));
         assert_eq!(Mode::Rewrite.schema()["required"], json!(["lyrics"]));

@@ -14,6 +14,24 @@ from .options import validate_options
 from .timeline import FRAME_RATE, SAMPLE_RATE, SAMPLES_PER_FRAME, Timeline
 
 
+def outro_samples(total: int) -> int:
+    """Reserve the last eighth of a song, up to six seconds, within its duration."""
+    return min(total // 8, 6 * SAMPLE_RATE)
+
+
+def fade_out(values: np.ndarray, total: int):
+    """Fade only unpublished stereo samples, ending with up to 250 ms of silence."""
+    length = min(len(values), outro_samples(total))
+    if not length:
+        return
+    quiet = min(length // 10, SAMPLE_RATE // 4)
+    tail = values[-length:]
+    phase = np.linspace(0, np.pi, length - quiet, dtype=np.float32)
+    tail[: length - quiet] *= (0.5 + 0.5 * np.cos(phase))[:, None]
+    tail[length - quiet :] = 0
+    tail[-1] = 0
+
+
 class Session:
     """Persist a version's exact token cursor, events and committed audio."""
 
@@ -126,13 +144,15 @@ class Session:
         version.first_pcm = version.timeline.committed > 0
         return version
 
-    def append(self, start: int, values: np.ndarray, *, retained=False):
+    def append(self, start: int, values: np.ndarray, *, retained=False, final=False):
         """Append samples once and give the client a seekable absolute range."""
         if not len(values):
             return
         with self.lock, self.pcm.open("ab") as stream:
             if stream.tell() != start * 8:
                 raise RuntimeError("PCM append would overwrite the committed prefix")
+            if final:
+                fade_out(values, start + len(values))
             stream.write(np.asarray(values, dtype="<f4").tobytes())
         self.emit("audio", start=start, end=start + len(values), sample_rate=SAMPLE_RATE, retained=retained)
         if not retained and not self.first_pcm:

@@ -319,7 +319,7 @@ class LMStages:
         # Songs saved before sampling became adjustable carry none: they used the defaults.
         self.sampling = o.get("sampling") or SAMPLING_DEFAULTS
         seed = o["seed"]
-        user = contract.prepare_user_prompt(o["caption"], o["lyrics"])
+        user = contract.prepare_user_prompt(o["caption"], o["lyrics"], outro=o["music"] and not o.get("score"))
         chat = contract.build_chat_prompt(user + f"\n\n# Reference\nnone\nuse_abc: {str(o['abc']).lower()}")
         state = job.get("state") or {"stage": "plan", "prefix": self.encode(chat), "ids": [], "music_tokens": []}
         # Recompute on resume as well: older sessions stored the planner's estimate as a limit.
