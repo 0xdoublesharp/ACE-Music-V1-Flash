@@ -84,7 +84,7 @@ fn set_language(
 /// so rebuilding them for another language keeps the handlers in `on_menu_event`.
 fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Result<()> {
     let stop = MenuItem::with_id(app, "stop", &labels["stop"], true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", &labels["close"], true, None::<&str>)?;
+    let close = MenuItem::with_id(app, "quit", &labels["close"], true, None::<&str>)?;
     let reconnect = MenuItem::with_id(app, "reconnect", &labels["reconnect"], true, None::<&str>)?;
     let reveal = MenuItem::with_id(app, "reveal", &labels["reveal"], true, None::<&str>)?;
     let setup = MenuItem::with_id(app, "setup", &labels["setup"], true, None::<&str>)?;
@@ -99,7 +99,17 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
         app,
         PRODUCT_NAME,
         true,
-        &[&updates, &setup, &reconnect, &reveal, &stop, &quit],
+        &[
+            &updates,
+            &setup,
+            &reconnect,
+            &reveal,
+            &stop,
+            &close,
+            // Command-Q follows the tray's Quit action even when closing hides the window.
+            #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "leave", &labels["quit"], true, Some("Cmd+Q"))?,
+        ],
     )?;
     // Native Edit items supply the standard macOS copy/paste shortcuts.
     let edit = Submenu::with_items(

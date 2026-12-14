@@ -6,6 +6,12 @@ Notable changes to ACE Music V1 Flash. Versions follow [Semantic Versioning](htt
 
 <a id="unreleased"></a>
 
+## 0.1.3 — ACE Music DS
+
+- Score scenes and chapters, edit cues on a timeline, mix multiple tracks and export stems. Exchange cues and music with Voicebox DS.
+- Draft songs with LM Studio or Ollama and dictate ideas with a local Whisper model.
+- On macOS, press Command-Q to quit even when closing the window normally sends the app to the tray.
+
 ## 0.1.2
 
 - Settings shows the active backend, hardware and memory limits. You can adjust the audio budget and vLLM cache, and see when launch arguments override saved limits. Editing the form preserves manual drafter and audio compilation choices.

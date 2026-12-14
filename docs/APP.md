@@ -219,6 +219,7 @@ To use ACE Music again, open the desktop app, or run `acemusic service start` an
 | --- | --- |
 | Close the window | Stops the service if this app started it. A service that was already running, started from a terminal for example, is left running. |
 | Close the window with **Minimize to the tray when closed** on | The window hides; the app and the service keep running |
+| Press **Command-Q** on macOS | Quits even when the window would normally hide. Stops the service only if the app started it. |
 | Click the tray icon | Shows the window |
 | Tray menu, **Quit (keep service running)** | Closes the app; the page in a browser and the command keep working |
 | Tray menu, **Stop service and quit** | Shuts down the service, then closes the app |
