@@ -60,6 +60,7 @@ jobs:
           # The planner reads Git trees. Only its script and tests need a working copy.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /src/tools/build_desktop.py
             /src/tools/plan_desktop_ci.py
             /src/tests/__init__.py
             /src/tests/test_desktop_ci.py
